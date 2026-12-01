@@ -21,6 +21,7 @@
 #	include "imgui_impl_glfw.h"
 #	include "imgui_impl_opengl3.h"
 #	include "imgui_internal.h"
+#	include "ui_fm.hpp"
 #	if defined(_MSC_VER) && (_MSC_VER >= 1900) && !defined(IMGUI_DISABLE_WIN32_FUNCTIONS)
 #		pragma comment(lib, "legacy_stdio_definitions")
 #	endif
@@ -227,10 +228,8 @@ private:
 	};
 	friend struct PageRenderGuard;
 	enum class Page {
-		connectToServer,
-		chooseMode,
-		makeRoom,
-		enterRoom,
+		login,//登录页
+		connectToServer,//加入/创建会议页
 		Show,
 		Tmp,
 		//count,
@@ -241,20 +240,18 @@ private:
 		ALIGN(uint16_t) port{ invalid_port };
 		ALIGN(char) name[name_bytes]{};
 	}p1;
-	Page connectToServer();
+	Page login();
 
-	Page chooseMode();
+	Page connectToServer();
 
 	struct P2 {
 		ALIGN(uint32_t) passwd{ Room::invalid_passwd };
 	}p2;
-	Page makeRoom();
 
 	struct P3 {
 		ALIGN(uint32_t) room_id{ room::invalid_id };
 		ALIGN(uint32_t) passwd{ Room::invalid_passwd };
 	}p3;
-	Page enterRoom();
 
 	//Page serverStatusError();
 
@@ -310,7 +307,7 @@ private:
 		uint32_t room_id{ room::invalid_id };
 		uint32_t passwd{ Room::invalid_passwd };
 	} logger;
-	Page page{ Page::connectToServer };
+	Page page{ Page::login };
 
 	//std::mutex mtx_video_frames;
 	std::mutex mtx_close;
@@ -430,6 +427,8 @@ private:
 				ALIGN(bool8_t) allow_summary {};
 			} host;
 		} room_user;
+		// 加入/创建会议页当前选中的模式（true = 创建会议），随 FlexMeet.ini 一起记住
+		ALIGN(bool8_t) mode_create {};
 	};
 
 	struct RecvDataEx {
@@ -541,6 +540,8 @@ private:
 			std::atomic<bool> allow_translator{ true };
 			std::atomic<bool> allow_summary{ true };
 		} plugin;
+		// 加入/创建会议页当前选中的模式（true = 创建会议）
+		std::atomic<bool> mode_create{ false };
 	} ui;
 
 	void* any_usage{nullptr}; // now only for renderFunc in draw function

@@ -47,6 +47,9 @@
     <ClInclude Include="include\imgui_ex.hpp">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="include\ui_fm.hpp">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="include\CameraCapture.hpp">
       <Filter>头文件</Filter>
     </ClInclude>
