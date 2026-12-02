@@ -15,6 +15,8 @@
 
 #include <inttypes.h>
 #include <cstdlib>
+#include <cstring>
+#include <format>
 #include <chrono>
 #include <condition_variable>
 
@@ -36,19 +38,30 @@ static void flexMeetSetImeData(ImGuiContext* /*ctx*/, ImGuiViewport* viewport, I
     HWND hwnd = viewport && viewport->PlatformHandleRaw
         ? (HWND)viewport->PlatformHandleRaw
         : ::GetActiveWindow();
-    if (!hwnd) return;
+    if (!hwnd || !viewport || !data) return;
 
     HIMC himc = ::ImmGetContext(hwnd);
     if (!himc) return;
 
-    if (data && data->WantTextInput && viewport) {
-        const float dpi_scale = (float)::GetDpiForWindow(hwnd) / 96.0f;
-        CANDIDATEFORM cf{};
-        cf.dwIndex = 0;
-        cf.dwStyle = CFS_CANDIDATEPOS;
-        cf.ptCurrentPos.x = (LONG)((viewport->Pos.x + data->InputPos.x) / (dpi_scale > 1.0f ? dpi_scale : 1.0f));
-        cf.ptCurrentPos.y = (LONG)((viewport->Pos.y + data->InputPos.y + 24.0f) / (dpi_scale > 1.0f ? dpi_scale : 1.0f));
-        ::ImmSetCandidateWindow(himc, &cf);
+    if (data->WantTextInput) {
+        // InputPos 是屏幕坐标，减去视口原点得到窗口客户区相对坐标（与 ImGui 默认 IME handler 口径一致）
+        const LONG client_x = (LONG)(data->InputPos.x - viewport->Pos.x);
+        const LONG client_y = (LONG)(data->InputPos.y - viewport->Pos.y);
+
+        // 组词窗（正在输入的拼音/带下划线的待选字）跟随光标
+        COMPOSITIONFORM comp{};
+        comp.dwStyle = CFS_FORCE_POSITION;
+        comp.ptCurrentPos.x = client_x;
+        comp.ptCurrentPos.y = client_y;
+        ::ImmSetCompositionWindow(himc, &comp);
+
+        // 候选词列表窗跟在光标下方
+        CANDIDATEFORM cand{};
+        cand.dwIndex = 0;
+        cand.dwStyle = CFS_CANDIDATEPOS;
+        cand.ptCurrentPos.x = client_x;
+        cand.ptCurrentPos.y = client_y + 24;
+        ::ImmSetCandidateWindow(himc, &cand);
     }
     ::ImmReleaseContext(hwnd, himc);
 }
@@ -453,14 +466,16 @@ void ClientApp::Receive() {
                 {
                     std::lock_guard lock0(mtx_users);
                     std::lock_guard lock1(ui.send.total_words_msg.mtx);
-                    ui.send.total_words_msg.buf.push_back(users[rv.fixed.id].name + ": " + rv.fixed.words_msg.buf);
+                    ui.send.total_words_msg.buf.push_back(std::format("{}: {}",
+                        users[rv.fixed.id].name, std::string(rv.fixed.words_msg.buf)));
                 }
             }
             else if (rv.fixed.words_msg_target == logger.id) {
                 //client.ReceiveBy(rv.words_msg, sizeof(rv.words_msg));
                 {
                     std::lock_guard lock(mtx_users);
-                    users[rv.fixed.id].total_words_msg.buf.push_back(users[rv.fixed.id].name + ": " + rv.fixed.words_msg.buf);
+                    users[rv.fixed.id].total_words_msg.buf.push_back(std::format("{}: {}",
+                        users[rv.fixed.id].name, std::string(rv.fixed.words_msg.buf)));
                 }
             }
         }
@@ -605,11 +620,10 @@ void ClientApp::Send() {
         //client.Send(get(logger.id));
         {
             std::lock_guard lock(logger.mtx_name);
-            //const auto size = logger.name.size();
-            //logger.name.resize(name_bytes);
-            memcpy(clientSend.name.buf, logger.name.data(), sizeof(logger.name.data() + 1));
-            //client.Send(logger.name.data(), logger.name.size());
-            //logger.name.resize(size);
+            std::memset(clientSend.name.buf, 0, sizeof(clientSend.name.buf));
+            const size_t name_len = std::min(logger.name.size(), sizeof(clientSend.name.buf) - 1);
+            std::memcpy(clientSend.name.buf, logger.name.data(), name_len);
+            clientSend.name.buf[name_len] = '\0';
         }
         clientSend.is_host_from_client = is_host_from_client;
         clientSend.allow_asr = get(ui.room_user.host.allow_asr);
@@ -644,7 +658,7 @@ void ClientApp::Send() {
             if (target != user::public_target) {
                 std::lock_guard lock(mtx_users);
                 auto& user = users[target];
-                user.total_words_msg.buf.push_back(logger.name + ": " + buf);
+                user.total_words_msg.buf.push_back(std::format("{}: {}", logger.name, std::string(buf)));
             }
         }
         clientSend.share_video = share_video;
@@ -1227,16 +1241,16 @@ void ClientApp::pageRenderEnd() {
     window->swapBuffers();
 }
 
-// ---------------- 登录页：填服务器 IP + 端口（不做账号/数据库） ----------------
+// ---------------- 服务器连接页：填 IP + 端口，在这里完成 TCP/音频建连与握手 ----------------
 ClientApp::Page ClientApp::login() {
     static char port_buf[8]{};
     static bool port_editing{ false };
-    static uint32_t port_value{ 0 };
-    // 端口沿用 FlexMeet.ini 里上次记住的值
-    if (port_value == 0 && p1.port != P1::invalid_port) { port_value = p1.port; }
+    uint32_t port_value = p1.port;   // 控件工作值，从持久化的 p1.port 初始化（非 static，不另存一份状态）
     if (p1.ipv4[0] == '\0') { std::snprintf(p1.ipv4, sizeof(p1.ipv4), "%s", "127.0.0.1"); }
 
     const char* form_err{ nullptr };
+    bool connect_failed{ false };   // 跨帧保留：上次握手失败，留在本页提示
+
     for (;;) {
         if (window->shouldClose()) { set(close_signal, true); return Page::Tmp; }
         bool go{ false };
@@ -1255,8 +1269,10 @@ ClientApp::Page ClientApp::login() {
 
             ImGui::Spacing();
             if (form_err) { ui::TextError("%s", form_err); }
+            else if (link_dropped) { ui::TextError("%s", (char*)u8"与服务器的连接已断开，请重新连接"); }
+            else if (connect_failed) { ui::TextError("%s", (char*)u8"连接服务器失败，请检查 IP / 端口后重试"); }
             ImGui::Spacing();
-            if (ui::PrimaryButton((char*)u8"下一步", ImVec2(-FLT_MIN, 44))) {
+            if (ui::PrimaryButton((char*)u8"连接", ImVec2(-FLT_MIN, 44))) {
                 if (std::strlen(p1.ipv4) == 0)            { form_err = (char*)u8"服务器 IP 不能为空"; }
                 else if (port_value == 0)                { form_err = (char*)u8"端口无效（应为 1~65535 的数字）"; }
                 else {
@@ -1269,32 +1285,68 @@ ClientApp::Page ClientApp::login() {
             ui::endFullScreenWindow();
 #endif
         }
-        if (go) { return Page::connectToServer; }
+        if (!go) { continue; }
+
+        // 在这里完成 TCP + 音频两条连接的建连与握手（两个 ConnectTo）
+        client = net::tcp::Client{ net::tcp::Ip::Auto };
+        client_audio = net::tcp::Client{ net::tcp::Ip::Auto };
+
+        user::id_t get_id{};
+        bool sync_connection{};
+        const bool link_ok = (client.ConnectTo(net::tcp::Ip::Auto, p1.ipv4, p1.port) &&
+            client.Send(connect_user) &&
+            client.ReceiveBy(get_id) &&
+            client_audio.ConnectTo(net::tcp::Ip::Auto, p1.ipv4, p1.port) &&
+            client_audio.Send(connect_audio) &&
+            client_audio.Send(get_id) &&
+            client_audio.ReceiveBy(sync_connection) &&
+            client.Send(sync_connection));
+
+        if (!link_ok) {
+            client.Close();
+            client_audio.Close();
+            connect_failed = true;
+            link_dropped = false;
+            self_closed = false;
+            println("connected to server failed");
+            continue;
+        }
+
+        println(p1.ipv4);
+        println(static_cast<unsigned>(p1.port));
+        println("connected to server successfully");
+        link_dropped = false;
+        self_closed = false;
+        set(logger.id, get_id);
+        return Page::connectToServer;
     }
 }
 
-// ---------------- 加入 / 创建会议页（连接服务器 + 选房间 合并在一屏） ----------------
+// ---------------- 加入 / 创建会议页（连接已在上一页建好，这里只选模式 + 填房间信息） ----------------
 ClientApp::Page ClientApp::connectToServer() {
     logger.name = {};
     // 原版 makeRoom / enterRoom 进页面先清空房间信息
     logger.room_id = room::invalid_id;
     logger.passwd = Room::invalid_passwd;
 
+    // 输入框文本缓冲与编辑态（p1/p2/p3 之外的 ImGui 临时态，需跨帧保留）
     static char room_buf[16]{};
     static char passwd_buf[16]{};
     static bool room_editing{ false };
     static bool passwd_editing{ false };
 
-    static uint32_t room_value{ (uint32_t)room::invalid_id };
-    static uint32_t passwd_value{ (uint32_t)Room::invalid_passwd };
-
-    // IP / 端口已经在上一页填好（p1.ipv4 / p1.port），这里没拿到就回登录页
-    if (p1.port == P1::invalid_port || p1.ipv4[0] == '\0') { return Page::login; }
+    // 上一页没把连接建好（掉线 / 被断），回连接页重新握手，并在第一页给出掉线提示；
+    // 本端主动关闭（离开会议 / 返回上一步）不算掉线，不提示
+    if (client.Closed() || client_audio.Closed()) {
+        if (!self_closed) { link_dropped = true; }
+        self_closed = false;
+        return Page::login;
+    }
 
     bool room_id_not_exist{ false };
     bool passwd_wrong{ false };
     bool room_cleared{ false };
-    bool connect_failed{ false };
+    bool choice_sent{ false };   // 当前连接上是否已把 choice 发给服务端
     const char* form_err{ nullptr };   // 点击“进入”时的校验错误，显示在左栏底部（跨帧保留）
 
     for (;;) {
@@ -1302,6 +1354,7 @@ ClientApp::Page ClientApp::connectToServer() {
 
         bool want_enter{ false };
         bool back_login{ false };
+        bool mode_switched{ false };
 
         {
             PageRenderGuard pageRenderGuard{ this, "connect to server", 20 };
@@ -1321,16 +1374,13 @@ ClientApp::Page ClientApp::connectToServer() {
             if (ui::ToggleButton(ui.mode_create, (char*)u8"创建会议", ImVec2(top_btn_w, 42))) {
                 ui.mode_create = true;
                 room_editing = passwd_editing = false;
-                // 切模式会让服务器端的页面状态对不上，直接断掉旧连接，下次“进入”重新连
-                client.Close();
-                client_audio.Close();
+                mode_switched = true;
             }
             ImGui::SameLine(0.0f, 10.0f);
             if (ui::ToggleButton(!ui.mode_create, (char*)u8"加入会议", ImVec2(top_btn_w, 42))) {
                 ui.mode_create = false;
                 room_editing = passwd_editing = false;
-                client.Close();
-                client_audio.Close();
+                mode_switched = true;
             }
             ImGui::Spacing();
             ImGui::Spacing();
@@ -1353,21 +1403,21 @@ ClientApp::Page ClientApp::connectToServer() {
                         ImGui::EndDisabled();
                     }
                     else {
-                        ui::LabeledNumInput((char*)u8"房间号（1 ~ 4294967295）", room_value,
+                        ui::LabeledNumInput((char*)u8"房间号（1 ~ 4294967295）", p3.room_id,
                             (uint32_t)room::invalid_id, 0xFFFFFFFFu,
                             room_buf, sizeof(room_buf), room_editing);
                     }
-                    ui::LabeledNumInput((char*)u8"会议密码（1 ~ 4294967295）", passwd_value,
+                    uint32_t& passwd_ref = ui.mode_create ? p2.passwd : p3.passwd;
+                    ui::LabeledNumInput((char*)u8"会议密码（1 ~ 4294967295）", passwd_ref,
                         (uint32_t)Room::invalid_passwd, 0xFFFFFFFFu,
                         passwd_buf, sizeof(passwd_buf), passwd_editing);
 
                     // 错误 / 提示
                     ImGui::Spacing();
-                    if (connect_failed)         { ui::TextMuted("%s", (char*)u8"连接服务器失败，请检查 IP / 端口后重试"); }
-                    else if (room_id_not_exist) { ui::TextMuted("%s", (char*)u8"房间号不存在"); }
-                    else if (passwd_wrong)      { ui::TextMuted("%s", (char*)u8"会议密码错误"); }
-                    else if (room_cleared)      { ui::TextMuted("%s", (char*)u8"进入时房间里的人已经全部离开"); }
-                    else if (form_err)          { ui::TextMuted("%s", form_err); }
+                    if (room_id_not_exist) { ui::TextError("%s", (char*)u8"房间号不存在"); }
+                    else if (passwd_wrong)      { ui::TextError("%s", (char*)u8"会议密码错误"); }
+                    else if (room_cleared)      { ui::TextError("%s", (char*)u8"进入时房间里的人已经全部离开"); }
+                    else if (form_err)          { ui::TextError("%s", form_err); }
                 }
                 ImGui::TableSetColumnIndex(1);
                 {
@@ -1379,13 +1429,13 @@ ClientApp::Page ClientApp::connectToServer() {
                         // 校验,显示在左栏
                         const char* err = nullptr;
                         if (std::strlen(p1.name) == 0)                                     { err = (char*)u8"姓名不能为空"; }
-                        else if (ui.mode_create && passwd_value == (uint32_t)Room::invalid_passwd)  { err = (char*)u8"创建会议需要设置会议密码"; }
-                        else if (!ui.mode_create && room_value == (uint32_t)room::invalid_id)       { err = (char*)u8"房间号无效（1~4294967295）"; }
-                        else if (!ui.mode_create && passwd_value == (uint32_t)Room::invalid_passwd) { err = (char*)u8"加入会议需要会议密码"; }
+                        else if (ui.mode_create && p2.passwd == (uint32_t)Room::invalid_passwd)  { err = (char*)u8"创建会议需要设置会议密码"; }
+                        else if (!ui.mode_create && p3.room_id == (uint32_t)room::invalid_id)       { err = (char*)u8"房间号无效（1~4294967295）"; }
+                        else if (!ui.mode_create && p3.passwd == (uint32_t)Room::invalid_passwd) { err = (char*)u8"加入会议需要会议密码"; }
                         if (err == nullptr) {
                             want_enter = true;
                             form_err = nullptr;
-                            connect_failed = room_id_not_exist = passwd_wrong = room_cleared = false;
+                            room_id_not_exist = passwd_wrong = room_cleared = false;
                         }
                         else {
                             form_err = err;
@@ -1405,138 +1455,91 @@ ClientApp::Page ClientApp::connectToServer() {
         }
 
         if (back_login) {
-            // 要回上一页改 IP / 端口：先把旧连接断掉，下次进入重新连
+            // 返回上一步：断开旧连接，回连接页重新握手（主动操作，不报掉线）
+            self_closed = true;
             client.Close();
             client_audio.Close();
             return Page::login;
         }
+        if (mode_switched) {
+            // 切换创建/加入模式：保持连接不断；若已发过 choice，发 pre=true 让服务端退回 choose 态
+            if (choice_sent) {
+                if (!client.Send(true)) {
+                    self_closed = true;
+                    client.Close();
+                    client_audio.Close();
+                    return Page::login;
+                }
+                choice_sent = false;
+            }
+            continue;
+        }
         if (!want_enter) { continue; }
 
-        const uint16_t port = p1.port;
-        p2.passwd = passwd_value;   // 记住这次的密码 / 房间号，退出时写入 FlexMeet.ini
-        if (!ui.mode_create) { p3.room_id = room_value; p3.passwd = passwd_value; }
+        logger.name = p1.name;
 
         bool entered{ false };
         bool link_failed{ false };
-        for (int attempt = 0; attempt < 3 && !entered; ++attempt) {
-            link_failed = false;
 
-            const bool reuse = (attempt == 0) && !client.Closed() && !client_audio.Closed();
-            if (!reuse) {
-                client = net::tcp::Client{ net::tcp::Ip::Auto };
-                client_audio = net::tcp::Client{ net::tcp::Ip::Auto };
+        // 首次在本连接上先把 choice 发给服务端；业务失败重试只重发房间信息
+        if (!choice_sent) {
+            client.Send(false);   // pre
+            client.Send(ui.mode_create ? choice_make_room : choice_enter_room);
+            choice_sent = true;
+        }
 
-                user::id_t get_id{};
-                bool sync_connection{};
-                const bool link_ok = (client.ConnectTo(net::tcp::Ip::Auto, p1.ipv4, port) &&
-                    client.Send(connect_user) &&
-                    client.ReceiveBy(get_id) &&
-                    client_audio.ConnectTo(net::tcp::Ip::Auto, p1.ipv4, port) &&
-                    client_audio.Send(connect_audio) &&
-                    client_audio.Send(get_id) &&
-                    client_audio.ReceiveBy(sync_connection) &&
-                    client.Send(sync_connection));
-                if (!link_ok) {
-                    client.Close();
-                    client_audio.Close();
-                    link_failed = true;
-                    continue;   // 再连一次
-                }
-                connect_failed = false;
-                println(p1.ipv4);
-                println(static_cast<unsigned>(port));
-                println("connected to server successfully");
+        if (ui.mode_create) {
+            client.Send(false);   // pre（make_room 段）
+            client.Send(p2.passwd);
 
-                logger.name = p1.name;
-                set(logger.id, get_id);
+            uint32_t room_id0{};
+            if (!client.ReceiveBy(room_id0)) { link_failed = true; }
+            else if (room_id0 == (uint32_t)Room::invalid_passwd) {
+                return makeTmp((char*)u8"音频连接错误",
+                    (char*)u8"创建会议时音频连接出现问题，请重新连接", Page::connectToServer);
             }
             else {
-                connect_failed = false;
-            }
-
-            if (reuse && !ui.mode_create) {
-                client.Send(false);
-                client.Send(room_value);
-                client.Send(passwd_value);
-            }
-            else {
-                client.Send(false);     // pre：允许服务器处理下一条 choice
-                if (ui.mode_create) {
-                    client.Send(choice_make_room);
-                    client.Send(false);         // pre（make_room 页）
-                    client.Send(passwd_value);
-                }
-                else {
-                    client.Send(choice_enter_room);
-                    client.Send(false);         // pre（enter_room 页）
-                    client.Send(room_value);
-                    client.Send(passwd_value);
-                }
-            }
-
-            // 3) 收结果
-            if (ui.mode_create) {
-                uint32_t room_id0{};
-                if (!client.ReceiveBy(room_id0)) {
-                    client.Close();
-                    client_audio.Close();
-                    link_failed = true;
-                    continue;
-                }
-                if (room_id0 == (uint32_t)Room::invalid_passwd) {
-                    return makeTmp((char*)u8"音频连接错误",
-                        (char*)u8"创建会议时音频连接出现问题，请重新连接", Page::connectToServer);
-                }
-                logger.passwd = passwd_value;
+                logger.passwd = p2.passwd;
                 logger.room_id = room_id0;
                 println("room id: " << logger.room_id);
                 entered = true;
             }
+        }
+        else {
+            client.Send(false);   // pre（enter_room 段）
+            client.Send(p3.room_id);
+            client.Send(p3.passwd);
+
+            bool room_id_ok{};
+            if (!client.ReceiveBy(room_id_ok)) { link_failed = true; }
+            else if (!room_id_ok) { room_id_not_exist = true; }
             else {
-                bool room_id_ok{};
-                if (!client.ReceiveBy(room_id_ok)) {
-                    client.Close();
-                    client_audio.Close();
-                    link_failed = true;
-                    continue;
+                bool passwd_ok{};
+                if (!client.ReceiveBy(passwd_ok)) { link_failed = true; }
+                else if (!passwd_ok) { passwd_wrong = true; }
+                else {
+                    bool enter_ok{};
+                    if (!client.ReceiveBy(enter_ok)) { link_failed = true; }
+                    else if (!enter_ok) { room_cleared = true; }
+                    else {
+                        logger.passwd = p3.passwd;
+                        logger.room_id = p3.room_id;
+                        entered = true;
+                    }
                 }
-                if (!room_id_ok) { room_id_not_exist = true; break; }   // 业务失败：不再重试
-                room_id_not_exist = false;
-
-                bool passwd_ok_{};
-                if (!client.ReceiveBy(passwd_ok_)) {
-                    client.Close();
-                    client_audio.Close();
-                    link_failed = true;
-                    continue;
-                }
-                if (!passwd_ok_) { passwd_wrong = true; break; }
-                passwd_wrong = false;
-
-                bool enter_ok{};
-                if (!client.ReceiveBy(enter_ok)) {
-                    client.Close();
-                    client_audio.Close();
-                    link_failed = true;
-                    continue;
-                }
-                if (!enter_ok) { room_cleared = true; break; }
-                room_cleared = false;
-
-                logger.passwd = passwd_value;
-                logger.room_id = room_value;
-                entered = true;
             }
         }
 
-        if (!entered) {
-            if (link_failed) {
-                connect_failed = true;
-                println("connected to server failed");
-            }
-            continue;   // 回到输入页（room_id_not_exist / passwd_wrong / room_cleared 已在上面置位）
+        if (entered) { return Page::Show; }
+
+        if (link_failed) {
+            // 中途掉线：断连回连接页重新握手（不在连接页弹掉线提示）
+            self_closed = true;
+            client.Close();
+            client_audio.Close();
+            return Page::login;
         }
-        return Page::Show;
+        continue;   // 业务失败留在本页重试
     }
 }
 
@@ -1601,8 +1604,8 @@ ClientApp::ClientApp() {
     ImGui_ImplOpenGL3_Init("#version 330");
 
 #ifdef _WIN32
-    // 中文输入法候选框跟随输入光标
-    ImGui::GetPlatformIO().Platform_SetImeDataFn = flexMeetSetImeData;
+    // 中文输入法候选框跟随输入光标（暂回退到 ImGui 内置默认 IME handler，排查手写覆盖是否干扰候选窗）
+    //ImGui::GetPlatformIO().Platform_SetImeDataFn = flexMeetSetImeData;
 #endif
 #endif
 

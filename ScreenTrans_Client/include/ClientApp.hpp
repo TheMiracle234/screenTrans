@@ -381,6 +381,11 @@ private:
 	net::tcp::Client client{ net::tcp::Ip::v4 };
 	net::tcp::Client client_audio{ net::tcp::Ip::v4 };
 
+	// 在加入/创建页或会议中途连接掉线/被断开，回到连接页时置位，用于在第一页提示“连接已断开”
+	bool link_dropped{ false };
+	// 连接是否由本端主动关闭（主动离开/返回）：回登录页时不报“连接已断开”
+	bool self_closed{ false };
+
 	using bool8_t = std::conditional_t<sizeof(bool) == 1, bool, uint8_t>;
 
 

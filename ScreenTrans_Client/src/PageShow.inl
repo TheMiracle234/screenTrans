@@ -80,41 +80,50 @@ struct fmTile {
 	bool is_camera{ false };
 };
 
-// 画面小窗的内边距（和聊天窗口那套白底卡片一致）
-static inline float fmTilePadX() { return 14.0f; }
-static inline float fmTilePadY() { return 12.0f; }
-
-// 给定窗口宽度，算出保持画面比例需要的窗口高度：
-// 窗口高 = 标题栏 + 上下内边距 + (宽 - 左右内边距)/画面比例
-static inline float fmTileSizeForWidth(float w, float ar) {
-	if (w > 1.0f && ar > 0.0f) {
-		return (w - 2.0f * fmTilePadX()) / ar + ImGui::GetFrameHeight() + 2.0f * fmTilePadY();
-	}
-	return w;
-}
-
-// 窗口尺寸约束：宽高比保持不变（UserData 指向该窗口的宽高比）
+// 浮动时保持画面宽高比（UserData 指向该窗的宽高比）
 static void fmAspectConstraint(ImGuiSizeCallbackData* data) {
 	const float ar = (data->UserData && *static_cast<const float*>(data->UserData) > 0.0f)
-		? *static_cast<const float*>(data->UserData)
-		: (4.0f / 3.0f);
+		? *static_cast<const float*>(data->UserData) : (4.0f / 3.0f);
 	float w = data->DesiredSize.x;
 	const float dx = data->DesiredSize.x - data->CurrentSize.x;
 	const float dy = data->DesiredSize.y - data->CurrentSize.y;
 	if (std::abs(dy) > std::abs(dx)) {
-		// 纵向拖动主导：由高度反推宽度
-		w = (data->DesiredSize.y - ImGui::GetFrameHeight() - 2.0f * fmTilePadY()) * ar + 2.0f * fmTilePadX();
+		w = data->DesiredSize.y * ar;
 	}
 	w = ImMax(w, 120.0f);
 	data->DesiredSize.x = w;
-	data->DesiredSize.y = fmTileSizeForWidth(w, ar);
+	data->DesiredSize.y = w / ar;
 }
 
-// 一个窗口的落位
-struct fmSnapSlot {
-	ImVec2 pos{};
-	ImVec2 size{};
-};
+// 附属面板（聊天/成员/设置/权限）停靠后原生标题栏被隐藏，右上角 × 随之消失；
+// 这里自绘一个关闭按钮，浮动/停靠两种状态都可用，点击后置 p_open=false。
+static void fmPanelCloseButton(bool* p_open) {
+	if (p_open == nullptr) { return; }
+	ImGuiWindow* const w = ImGui::GetCurrentWindow();
+	ImDrawList* const dl = ImGui::GetWindowDrawList();
+	const ImVec2 wp = w->Pos;
+	const ImVec2 ws = w->Size;
+	const float chip = 16.0f;
+	const ImVec2 cp(wp.x + ws.x - 6.0f - chip, wp.y + 4.0f);
+	const bool hot = (GImGui->HoveredWindow == w) &&
+		ImGui::IsMouseHoveringRect(cp, ImVec2(cp.x + chip, cp.y + chip), false);
+	if (hot) {
+		ImGui::SetHoveredID(ImGui::GetID("##panel_close"));
+		if (ImGui::IsMouseClicked(0)) {
+			ImGui::FocusWindow(w);
+			*p_open = false;
+		}
+	}
+	dl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
+	if (hot) {
+		dl->AddRectFilled(cp, ImVec2(cp.x + chip, cp.y + chip),
+			ImGui::GetColorU32(ImGuiCol_ButtonHovered), 0.0f);
+	}
+	const ImU32 col = ImGui::GetColorU32(ImGuiCol_Text);
+	dl->AddLine(ImVec2(cp.x + 4.5f, cp.y + 4.5f), ImVec2(cp.x + chip - 4.5f, cp.y + chip - 4.5f), col, 1.4f);
+	dl->AddLine(ImVec2(cp.x + chip - 4.5f, cp.y + 4.5f), ImVec2(cp.x + 4.5f, cp.y + chip - 4.5f), col, 1.4f);
+	dl->PopClipRect();
+}
 
 static inline loadPluginRes loadPlugin(const char* plug_type_dir, std::string& plug_dir, ClientApp* app, bool on, void (ClientApp::*load)(), void (ClientApp::* download)()) {
 	const bool on0 = on;
@@ -441,9 +450,26 @@ inline ClientApp::Page ClientApp::Show() {
 
                 const ImVec2 area_pos(vp->WorkPos.x, vp->WorkPos.y + top_h);
                 const ImVec2 area_size(vp->WorkSize.x, vp->WorkSize.y - top_h);
+                // 会议停靠节点：占满工具栏下方的画面区（原九宫格黑框位置），画面/聊天/成员等窗都停靠到这里
+                const ImGuiID meeting_dock = ImGui::GetID("##meeting_dock");
+                {
+                    ImGui::SetNextWindowPos(area_pos);
+                    ImGui::SetNextWindowSize(area_size);
+                    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                    ImGui::Begin("##meeting_dock_host", nullptr,
+                        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                        ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoDocking |
+                        ImGuiWindowFlags_NoSavedSettings);
+                    ImGui::DockSpace(meeting_dock, ImVec2(0.0f, 0.0f),
+                        ImGuiDockNodeFlags_PassthruCentralNode | ImGuiDockNodeFlags_HiddenTabBar |
+                        ImGuiDockNodeFlags_NoDockingOverOther);
+                    ImGui::End();
+                    ImGui::PopStyleVar(1);
+                    ImGui::PopStyleColor();
+                }
                 ImDrawList* const stage_dl = ImGui::GetBackgroundDrawList();
-                stage_dl->AddRectFilled(area_pos, ImVec2(area_pos.x + area_size.x, area_pos.y + area_size.y),
-                    IM_COL32(20, 20, 26, 255));
 
                 // 工具栏已隐藏时，画面区顶部中间放一句灰色“恢复显示”，点一下就把工具栏叫回来
                 if (hide_toolbar && stage_dl) {
@@ -477,97 +503,42 @@ inline ClientApp::Page ClientApp::Show() {
                         ar_store[idx] = ar;
                         const uint64_t tile_key = static_cast<uint64_t>(tile.id) * 2u + (tile.is_camera ? 1u : 0u);
 
-                        // ---- 九宫格停靠：整个黑区分成 3×3 格；窗口填满格子 ----
+                        // ---- 初始尺寸：三列均分（仅首次使用，之后由 docking 节点决定） ----
                         const float cell_gap = 10.0f;
-                        const float cell_scale = 1.0f;   // 窗口填满格子：九个格子正好铺满整个黑色背景
                         const float cell_w = (area_size.x - cell_gap * 4.0f) / 3.0f;
                         const float cell_h = (area_size.y - cell_gap * 4.0f) / 3.0f;
-                        auto fm_cell_rect = [&](int gc, int gr, ImVec2& out_pos, ImVec2& out_size) {
-                            gc = std::clamp(gc, 0, 2);
-                            gr = std::clamp(gr, 0, 2);
-                            const ImVec2 cell_pos(area_pos.x + cell_gap + gc * (cell_w + cell_gap),
-                                area_pos.y + cell_gap + gr * (cell_h + cell_gap));
-                            out_size = ImVec2(cell_w * cell_scale, cell_h * cell_scale);
-                            out_pos = ImVec2(cell_pos.x + (cell_w - out_size.x) * 0.5f,
-                                cell_pos.y + (cell_h - out_size.y) * 0.5f);
-                        };
-                        ImVec2 def_pos{}, def_size{};
-                        fm_cell_rect(static_cast<int>(idx) % 3, static_cast<int>(idx) / 3, def_pos, def_size);
 
-                        const std::string title = tile.name
-                            + (tile.is_camera ? (char*)u8" 的摄像头###cam" : (char*)u8" 的屏幕###screen")
-                            + std::to_string((unsigned long long)tile.id);
+                        const std::string label = tile.name
+                            + (tile.is_camera ? (char*)u8" 的摄像头" : (char*)u8" 的屏幕");
+                        const std::string title = label + "###" + std::to_string(tile_key);
 
-                        ImGui::SetNextWindowSize(def_size, ImGuiCond_FirstUseEver);
-                        ImGui::SetNextWindowPos(def_pos, ImGuiCond_FirstUseEver);
+                        const int tile_col = static_cast<int>(idx % 3);
+                        const int tile_row = static_cast<int>(idx / 3);
+                        const ImVec2 tile_pos(area_pos.x + cell_gap + tile_col * (cell_w + cell_gap),
+                            area_pos.y + cell_gap + tile_row * (cell_h + cell_gap));
+                        // 窗口级停靠覆盖：禁止把画面窗叠挂到另一个已有画面窗/非空节点上（摄像头↔共享屏互不叠挂），
+                        // 但仍允许停靠到背景空白节点；侧边并排分栏不受影响。
+                        ImGuiWindowClass tile_wc{};
+                        tile_wc.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoDockingOverOther;
+                        ImGui::SetNextWindowClass(&tile_wc);
+                        ImGui::SetNextWindowDockID(meeting_dock, ImGuiCond_FirstUseEver);
+                        ImGui::SetNextWindowPos(tile_pos, ImGuiCond_FirstUseEver);
+                        ImGui::SetNextWindowSize(ImVec2(cell_w, cell_h), ImGuiCond_FirstUseEver);
+                        ImGui::SetNextWindowSizeConstraints(ImVec2(120.0f, 120.0f), ImVec2(FLT_MAX, FLT_MAX),
+                            fmAspectConstraint, const_cast<void*>(static_cast<const void*>(&ar)));
 
-                        // 与聊天窗口同一套样式：白底、细描边、圆角 12、同样的内边距
-                        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(1.0f, 1.0f, 1.0f, 0.96f));
-                        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.88f, 0.93f, 0.96f, 1.0f));
-                        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12.0f);
-                        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(fmTilePadX(), fmTilePadY()));
+                        // 深色无边框、无圆角、零内边距；无原生标题栏，标题自绘叠在画面上
+                        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.08f, 0.10f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+                        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
                         ImGui::Begin(title.c_str(), nullptr,
-                            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse);
+                            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+                            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
                         ImGuiWindow* const cur = ImGui::GetCurrentWindow();
                         ImDrawList* const wdl = ImGui::GetWindowDrawList();
-
-                        // ---- 标题栏双击：全屏（铺满整个黑色画面区）↔ 还原 ----
-                        struct FmTileView { bool full = false; ImVec2 old_pos{}; ImVec2 old_size{}; };
-                        static std::unordered_map<uint64_t, FmTileView> fm_tile_views;
-                        FmTileView& tv = fm_tile_views[tile_key];
-                        {
-                            const float tb_h = ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.y * 2.0f;
-                            const ImVec2 mp0 = ImGui::GetIO().MousePos;
-                            const bool on_title = mp0.x >= cur->Pos.x && mp0.x <= cur->Pos.x + cur->Size.x &&
-                                mp0.y >= cur->Pos.y && mp0.y <= cur->Pos.y + tb_h;
-                            if (on_title && !ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&
-                                ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                                if (!tv.full) {
-                                    tv.old_pos = cur->Pos;
-                                    tv.old_size = cur->Size;
-                                    tv.full = true;
-                                    ImGui::SetWindowPos(cur, area_pos);
-                                    ImGui::SetWindowSize(cur, area_size);
-                                }
-                                else {
-                                    tv.full = false;
-                                    ImGui::SetWindowPos(cur, tv.old_pos);
-                                    ImGui::SetWindowSize(cur, tv.old_size);
-                                }
-                            }
-                        }
-
-                        // ---- 九宫格吸附：只在黑色画面区里面吸附（拖到黑区外则自由摆放、不吸附）----
-                        {
-                            static ImGuiWindow* fm_drag_win = nullptr;
-                            const ImVec2 mp0 = ImGui::GetIO().MousePos;
-                            const bool in_area = mp0.x >= area_pos.x && mp0.x <= area_pos.x + area_size.x &&
-                                mp0.y >= area_pos.y && mp0.y <= area_pos.y + area_size.y;
-                            const int gc_t = std::clamp(static_cast<int>(std::floor((mp0.x - area_pos.x - cell_gap) / (cell_w + cell_gap))), 0, 2);
-                            const int gr_t = std::clamp(static_cast<int>(std::floor((mp0.y - area_pos.y - cell_gap) / (cell_h + cell_gap))), 0, 2);
-                            ImVec2 tg_pos{}, tg_size{};
-                            fm_cell_rect(gc_t, gr_t, tg_pos, tg_size);
-
-                            if (GImGui->MovingWindow == cur) {
-                                fm_drag_win = cur;   // 正在拖这个窗口
-                                if (in_area) {
-                                    stage_dl->AddRectFilled(tg_pos, ImVec2(tg_pos.x + tg_size.x, tg_pos.y + tg_size.y),
-                                        IM_COL32(59, 130, 246, 45), 8.0f);
-                                    stage_dl->AddRect(tg_pos, ImVec2(tg_pos.x + tg_size.x, tg_pos.y + tg_size.y),
-                                        IM_COL32(59, 130, 246, 170), 8.0f, 0, 2.0f);
-                                }
-                            }
-                            else if (fm_drag_win == cur && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-                                fm_drag_win = nullptr;   // 刚松手
-                                if (in_area) {
-                                    // 松手在黑色画面区里：整窗填满目标格
-                                    ImGui::SetWindowPos(cur, tg_pos);
-                                    ImGui::SetWindowSize(cur, tg_size);
-                                    tv.full = false;
-                                }
-                                // 松手在黑区外：原样留在那里，不吸附
-                            }
-                        }
+                        const ImVec2 wp = cur->Pos;
+                        const ImVec2 ws = cur->Size;
 
                         // ---- 画面本体：直接用 drawlist 画在内容区（不产生 item，窗口尺寸不会被内容反推着抖） ----
                         {
@@ -585,54 +556,70 @@ inline ClientApp::Page ClientApp::Show() {
                                 const ImVec2 p1(p0.x + dw, p0.y + dh);
                                 const ImVec2 uv0 = tile.is_camera ? ImVec2(0.0f, 1.0f) : ImVec2(0.0f, 0.0f);
                                 const ImVec2 uv1 = tile.is_camera ? ImVec2(1.0f, 0.0f) : ImVec2(1.0f, 1.0f);
-                                wdl->AddImageRounded(tile.tex, p0, p1, uv0, uv1, IM_COL32_WHITE, 6.0f);
+                                wdl->AddImage(tile.tex, p0, p1, uv0, uv1, IM_COL32_WHITE);
                             }
                         }
 
-                        // ---- 右上角按钮：放在窗口标题栏最右端（和系统关闭按钮同一个位置） ----
-                        // 标题栏区域在 ImGui 里被排除在内容裁剪区之外，普通 item 会被裁掉、点不到，
-                        // 所以这里自己按鼠标矩形判定 + SetHoveredID（这样点按钮不会顺带拖动窗口）
+                        // ---- 顶部自绘拖拽热区（标题条高度） ----
+                        const float drag_h = 26.0f;
+                        const ImVec2 title_lt(wp.x, wp.y);
+                        const ImVec2 title_rb(wp.x + ws.x, wp.y + drag_h);
+
+                        // ---- 关闭按钮（右上，先算命中，拖拽时避开它） ----
                         ImGui::PushID(static_cast<int>(tile_key));
-                        const float chip_sz = 22.0f;
-                        const ImVec2 chip_close(cur->Pos.x + cur->Size.x - 5.0f - chip_sz,
-                            cur->Pos.y + (cur->TitleBarHeight - chip_sz) * 0.5f);
+                        const float chip_sz = 16.0f;
+                        const ImVec2 chip_close(wp.x + ws.x - 6.0f - chip_sz, wp.y + (drag_h - chip_sz) * 0.5f);
                         const bool on_this_window = (GImGui->HoveredWindow == cur);
-                        const ImU32 icon_col = IM_COL32(70, 76, 88, 255);
+                        const ImU32 icon_col = IM_COL32(235, 238, 245, 255);
 
                         bool close_hot = false, close_clicked = false;
                         {
-                            const ImVec2 mn(cur->Pos.x, cur->Pos.y);
-                            const ImVec2 mx(cur->Pos.x + cur->Size.x, cur->Pos.y + cur->Size.y);
-                            wdl->PushClipRect(mn, mx, false);
-                            {
-                                auto chip_hit = [on_this_window, chip_sz](const ImVec2& p, bool& hot) {
-                                    // clip=false：标题栏在内容裁剪区之外，按窗口 ClipRect 裁会永远命中不了
-                                    hot = on_this_window && ImGui::IsMouseHoveringRect(p, ImVec2(p.x + chip_sz, p.y + chip_sz), false);
-                                    return hot;
-                                };
-                                auto chip_paint = [wdl, chip_sz](const ImVec2& p, bool hot) {
-                                    wdl->AddRectFilled(p, ImVec2(p.x + chip_sz, p.y + chip_sz),
-                                        hot ? IM_COL32(219, 226, 238, 255) : IM_COL32(245, 246, 249, 235), 4.0f);
-                                    wdl->AddRect(p, ImVec2(p.x + chip_sz, p.y + chip_sz),
-                                        IM_COL32(206, 212, 222, 255), 4.0f);
-                                };
-
-                                // 关闭（× 图标）
-                                if (chip_hit(chip_close, close_hot)) {
-                                    ImGui::SetHoveredID(ImGui::GetID("##chip_close"));
-                                    close_clicked = ImGui::IsMouseClicked(0);
-                                }
-                                chip_paint(chip_close, close_hot);
-                                wdl->AddLine(ImVec2(chip_close.x + 6.0f, chip_close.y + 6.0f),
-                                    ImVec2(chip_close.x + chip_sz - 6.0f, chip_close.y + chip_sz - 6.0f), icon_col, 1.6f);
-                                wdl->AddLine(ImVec2(chip_close.x + chip_sz - 6.0f, chip_close.y + 6.0f),
-                                    ImVec2(chip_close.x + 6.0f, chip_close.y + chip_sz - 6.0f), icon_col, 1.6f);
+                            wdl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
+                            close_hot = on_this_window && ImGui::IsMouseHoveringRect(
+                                chip_close, ImVec2(chip_close.x + chip_sz, chip_close.y + chip_sz), false);
+                            if (close_hot) {
+                                ImGui::SetHoveredID(ImGui::GetID("##chip_close"));
+                                close_clicked = ImGui::IsMouseClicked(0);
                             }
                             wdl->PopClipRect();
                         }
-                        if (close_hot) { ImGui::SetTooltip((char*)u8"关闭该画面"); }
 
-                        // 拖动就是自由拖动：小窗停在黑色背景上的任意位置（不做任何吸附）
+                        // ---- 自绘拖拽：热区内按下（没点到关闭按钮）开始拖动 ----
+                        static boost::unordered::unordered_flat_map<uint64_t, std::pair<bool, ImVec2>> tile_drag;
+                        auto& dr = tile_drag[tile_key];
+                        const bool hover_title = ImGui::IsMouseHoveringRect(title_lt, title_rb, false);
+                        if (hover_title && !close_hot && ImGui::IsMouseClicked(0)) {
+                            dr.first = true;
+                            dr.second = ImVec2(ImGui::GetIO().MousePos.x - wp.x, ImGui::GetIO().MousePos.y - wp.y);
+                        }
+                        if (dr.first && ImGui::IsMouseDown(0)) {
+                            const ImVec2 np(ImGui::GetIO().MousePos.x - dr.second.x,
+                                ImGui::GetIO().MousePos.y - dr.second.y);
+                            ImGui::SetWindowPos(np);
+                        }
+                        if (!ImGui::IsMouseDown(0)) { dr.first = false; }
+
+                        // ---- 标题叠层：左上半透明底 + 白字，直接压在画面上 ----
+                        const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+                        wdl->AddRectFilled(ImVec2(wp.x + 4.0f, wp.y + 4.0f),
+                            ImVec2(wp.x + 4.0f + ts.x + 12.0f, wp.y + 4.0f + ts.y + 8.0f),
+                            IM_COL32(0, 0, 0, 150), 0.0f);
+                        wdl->AddText(ImVec2(wp.x + 10.0f, wp.y + 8.0f), IM_COL32_WHITE, label.c_str());
+
+                        // ---- 关闭按钮视觉 ----
+                        {
+                            wdl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
+                            if (close_hot) {
+                                wdl->AddRectFilled(chip_close, ImVec2(chip_close.x + chip_sz, chip_close.y + chip_sz),
+                                    IM_COL32(255, 255, 255, 40), 0.0f);
+                            }
+                            wdl->AddLine(ImVec2(chip_close.x + 4.5f, chip_close.y + 4.5f),
+                                ImVec2(chip_close.x + chip_sz - 4.5f, chip_close.y + chip_sz - 4.5f), icon_col, 1.4f);
+                            wdl->AddLine(ImVec2(chip_close.x + chip_sz - 4.5f, chip_close.y + 4.5f),
+                                ImVec2(chip_close.x + 4.5f, chip_close.y + chip_sz - 4.5f), icon_col, 1.4f);
+                            wdl->PopClipRect();
+                        }
+                        if (close_hot) { ImGui::SetTooltip((char*)u8"关闭该画面"); }
 
                         // ---- 按钮动作 ----
                         if (close_clicked) {
@@ -666,9 +653,11 @@ inline ClientApp::Page ClientApp::Show() {
 
                 // ==================== 聊天窗口 ====================
                 if (show_chat) {
+                    ImGui::SetNextWindowDockID(meeting_dock, ImGuiCond_FirstUseEver);
                     ImGui::SetNextWindowSize(ImVec2(380.0f, 520.0f), ImGuiCond_FirstUseEver);
                     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 20.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
-                    ImGui::Begin((char*)u8"聊天###chat", &show_chat, ImGuiWindowFlags_NoCollapse);
+                    ImGui::Begin((char*)u8"聊天###chat", nullptr, ImGuiWindowFlags_NoCollapse);
+                    fmPanelCloseButton(&show_chat);
                     const user::id_t target = get(ui.send.words_msg_target);
 
                     std::string target_label = (char*)u8"所有人";
@@ -736,9 +725,11 @@ inline ClientApp::Page ClientApp::Show() {
 
                 // ==================== 成员窗口 ====================
                 if (show_members) {
+                    ImGui::SetNextWindowDockID(meeting_dock, ImGuiCond_FirstUseEver);
                     ImGui::SetNextWindowSize(ImVec2(560.0f, 440.0f), ImGuiCond_FirstUseEver);
                     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 20.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
-                    ImGui::Begin((char*)u8"成员###members", &show_members, ImGuiWindowFlags_NoCollapse);
+                    ImGui::Begin((char*)u8"成员###members", nullptr, ImGuiWindowFlags_NoCollapse);
+                    fmPanelCloseButton(&show_members);
 
                     struct memberRow {
                         user::id_t id{};
@@ -830,9 +821,11 @@ inline ClientApp::Page ClientApp::Show() {
 
                 // ==================== 设置窗口====================
                 if (show_settings) {
+                    ImGui::SetNextWindowDockID(meeting_dock, ImGuiCond_FirstUseEver);
                     ImGui::SetNextWindowSize(ImVec2(720.0f, 520.0f), ImGuiCond_FirstUseEver);
                     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 740.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
-                    ImGui::Begin((char*)u8"设置###settings", &show_settings, ImGuiWindowFlags_NoCollapse);
+                    ImGui::Begin((char*)u8"设置###settings", nullptr, ImGuiWindowFlags_NoCollapse);
+                    fmPanelCloseButton(&show_settings);
 
                     if (ImGui::BeginTabBar("##settings_tab")) {
 
@@ -1174,9 +1167,11 @@ inline ClientApp::Page ClientApp::Show() {
 
                 // ==================== 权限窗口（仅主持人） ====================
                 if (show_host && am_host) {
+                    ImGui::SetNextWindowDockID(meeting_dock, ImGuiCond_FirstUseEver);
                     ImGui::SetNextWindowSize(ImVec2(420.0f, 380.0f), ImGuiCond_FirstUseEver);
                     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 20.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
-                    ImGui::Begin((char*)u8"权限###host", &show_host, ImGuiWindowFlags_NoCollapse);
+                    ImGui::Begin((char*)u8"权限###host", nullptr, ImGuiWindowFlags_NoCollapse);
+                    fmPanelCloseButton(&show_host);
                     ui::TextMuted("%s", (char*)u8"主持人专用：全员静音、房间密码与插件许可");
                     ImGui::Spacing();
 
@@ -1258,6 +1253,7 @@ inline ClientApp::Page ClientApp::Show() {
 		// 原版顺序：先收掉 summary 线程（最多等 3 秒），再断开两条连接
 		summaryDownload();
 
+		self_closed = true;   // 会议页退出（主动离开 / 被踢 / 掉线）收尾断连，回登录页不报“连接已断开”
 		client.Close();
 		client_audio.Close();
 

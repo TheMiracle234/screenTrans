@@ -60,20 +60,20 @@ inline void applyLightTheme(ImGuiStyle& style) {
 	c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.70f, 0.74f, 0.80f, 1.00f);
 	c[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.60f, 0.65f, 0.72f, 1.00f);
 
-	style.WindowRounding = 10.0f;
-	style.ChildRounding = 10.0f;
-	style.PopupRounding = 10.0f;
-	style.FrameRounding = 8.0f;
-	style.GrabRounding = 8.0f;
-	style.ScrollbarRounding = 10.0f;
+	style.WindowRounding = 0.0f;
+	style.ChildRounding = 0.0f;
+	style.PopupRounding = 0.0f;
+	style.FrameRounding = 0.0f;
+	style.GrabRounding = 0.0f;
+	style.ScrollbarRounding = 0.0f;
 
 	style.WindowPadding = ImVec2(18, 16);
 	style.FramePadding = ImVec2(12, 7);
 	style.ItemSpacing = ImVec2(10, 10);
 	style.ItemInnerSpacing = ImVec2(8, 6);
-	style.WindowBorderSize = 1.0f;
+	style.WindowBorderSize = 0.0f;
 	style.FrameBorderSize = 0.0f;
-	style.ChildBorderSize = 1.0f;
+	style.ChildBorderSize = 0.0f;
 	style.ScrollbarSize = 10.0f;
 }
 
