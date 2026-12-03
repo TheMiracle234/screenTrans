@@ -111,12 +111,16 @@ static void fmPanelCloseButton(bool* p_open) {
 }
 
 // 小窗口（聊天/成员/设置/权限）：和画面窗一样不参与中心停靠 ——
-// 不许停靠到中心节点（空节点也算），也不许叠到已存在的窗口上，所以永远不会变成一排 tab；
+// NoDockingOverMe    = 别人不许叠到我这个节点（画面窗、其他面板都进不来）
+// NoDockingOverOther = 我不许叠到别的窗口/非空节点上
+// NoDockingOverEmpty = 我不许占一个空节点（空着的中心节点也算）
+// 三条合起来：任何窗口都不可能和另一个窗口共处一个节点、变成一排 tab；
 // 并排分栏（拖到画面左/右/上/下边）照旧可用。
 static void fmSmallWindowNoCenterDock() {
     ImGuiWindowClass wc{};
-    wc.DockNodeFlagsOverrideSet =
-        ImGuiDockNodeFlags_NoDockingOverOther | ImGuiDockNodeFlags_NoDockingOverEmpty;
+    wc.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoDockingOverMe
+        | ImGuiDockNodeFlags_NoDockingOverOther
+        | ImGuiDockNodeFlags_NoDockingOverEmpty;
     ImGui::SetNextWindowClass(&wc); // ImGui 内部拷贝，栈上对象安全
 }
 
@@ -146,7 +150,7 @@ static inline loadPluginRes loadPlugin(const char* plug_type_dir, std::string& p
         ImGui::TextUnformatted(plug_dir.empty() ? (char*)u8"（已启用）" : plug_dir.c_str());
     }
     if (!plug_dir.empty()) {
-        ImGui::Checkbox((char*)u8"启用该插件", &on1);
+        ImGui::Checkbox((char*)u8"加载", &on1);
     }
     //if (ImGui::BeginCombo("plugins", plug_dir.c_str())) {
     //	if (!on0) {
@@ -161,9 +165,6 @@ static inline loadPluginRes loadPlugin(const char* plug_type_dir, std::string& p
     //	}
     //	ImGui::EndCombo();
     //}
-    if (!plug_dir.empty()) {
-        ImGui::Checkbox("load", &on1);
-    }
     if (on0 != on1) {
         res.changed = true;
         if (on1) {

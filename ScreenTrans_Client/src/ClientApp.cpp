@@ -488,6 +488,7 @@ void ClientApp::Receive() {
             }
             set(ui.plugin.allow_asr, rv.fixed.allow_asr);
             set(ui.plugin.allow_translator, rv.fixed.allow_translator);
+            set(ui.plugin.allow_summary, rv.fixed.allow_summary);
         }
         {
             std::lock_guard lock(mtx_users);
@@ -628,6 +629,7 @@ void ClientApp::Send() {
         clientSend.is_host_from_client = is_host_from_client;
         clientSend.allow_asr = get(ui.room_user.host.allow_asr);
         clientSend.allow_translator = get(ui.room_user.host.allow_translator);
+        clientSend.allow_summary = get(ui.room_user.host.allow_summary);
         clientSend.passwd = get(ui.room_user.host.set_room_passwd);
         clientSend.wanna_kick_off = get(ui.room_user.host.wanna_kick_off);
         clientSend.transfer_host = get(ui.room_user.host.transfer_host);

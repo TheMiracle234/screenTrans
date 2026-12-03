@@ -39,14 +39,14 @@ DECL_CONST std::size_t words_msg_bytes = 256;
 DECL_CONST std::size_t name_bytes = 128;
 
 
-struct s_HostPower {
-	ALIGN(bool) is_host_from_client;
-	ALIGN(bool) allow_asr;
-	ALIGN(bool) allow_translator;
-	ALIGN(uint32_t) set_passwd;
-	ALIGN(user::id_t) wanna_kick_off;
-	ALIGN(user::id_t) transfer_host;
-};
+//struct s_HostPower {
+//	ALIGN(bool) is_host_from_client;
+//	ALIGN(bool) allow_asr;
+//	ALIGN(bool) allow_translator;
+//	ALIGN(uint32_t) set_passwd;
+//	ALIGN(user::id_t) wanna_kick_off;
+//	ALIGN(user::id_t) transfer_host;
+//};
 
 struct s_Msg {
 	ALIGN(Signal) signal;
@@ -61,6 +61,7 @@ struct s_Msg {
 	ALIGN(bool) is_host_from_client;
 	ALIGN(bool) allow_asr;
 	ALIGN(bool) allow_translator;
+	ALIGN(bool) allow_summary;
 	//ALIGN(uint32_t) set_passwd;
 	//union alignas(sizeof(uint32_t)) {
 	//	ALIGN(uint32_t) set_passwd;
