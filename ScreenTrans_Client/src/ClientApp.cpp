@@ -426,7 +426,7 @@ void ClientApp::Receive() {
 
         //if (!client.ReceiveBy(rv.signals) ||  
         //	!client.ReceiveBy(rv.id)) [[unlikely]] 
-        //{
+        //{c
         //	break;
         //}
         if (rv.fixed.signal & signal_closed) [[unlikely]] {
@@ -814,7 +814,8 @@ void ClientApp::audioRecv(){
         }
         {
             std::lock_guard lock(mtx_users);
-            auto [itr, first] = users.try_emplace(rv.id);
+            auto itr = users.find(rv.id);
+            if (itr == users.end()) { continue; }
             auto& user = itr->second;
             user.audioBuf.insert(user.audioBuf.end(), rv.audioFrames.begin(), rv.audioFrames.end());
             //user.audioBuf.push(rv.audioFrames.begin(), rv.audioFrames.end());

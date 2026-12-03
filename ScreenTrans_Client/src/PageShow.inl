@@ -15,15 +15,15 @@ namespace fs = std::filesystem;
 
 template <class T, class... Args>
 void resize_emplace(std::vector<T>& v, std::size_t n, Args&&... args) {
-	const std::size_t old = v.size();
-	if (n <= old) {
-		v.erase(v.begin() + n, v.end());   // ✅ 只析构，不需要默认构造
-		return;
-	}
-	v.reserve(n);
-	for (std::size_t i = old; i < n; ++i) {
-		v.emplace_back(std::forward<Args>(args)...);
-	}
+    const std::size_t old = v.size();
+    if (n <= old) {
+        v.erase(v.begin() + n, v.end());   // ✅ 只析构，不需要默认构造
+        return;
+    }
+    v.reserve(n);
+    for (std::size_t i = old; i < n; ++i) {
+        v.emplace_back(std::forward<Args>(args)...);
+    }
 }
 
 // 从 [0, targetSplitPos) 范围内，从 targetSplitPos 往回找第一个 '\n'
@@ -32,802 +32,799 @@ void resize_emplace(std::vector<T>& v, std::size_t n, Args&&... args) {
 [[nodiscard]]
 static std::string_view split_at_newline_near(std::string_view s, size_t targetSplitPos, std::string& savedPart) noexcept
 {
-	savedPart.clear();
-	if (s.empty()) return s;
+    savedPart.clear();
+    if (s.empty()) return s;
 
-	// 防止越界
-	targetSplitPos = std::min(targetSplitPos, s.size());
-	if (targetSplitPos == 0) return s;
+    // 防止越界
+    targetSplitPos = std::min(targetSplitPos, s.size());
+    if (targetSplitPos == 0) return s;
 
-	const char* const begin = s.data();
-	const char* const p = begin + targetSplitPos;
+    const char* const begin = s.data();
+    const char* const p = begin + targetSplitPos;
 
-	// 反向查找 '\n'：从 p-1 往 begin 扫
-	const char* found = nullptr;
-	for (const char* it = p - 1; it >= begin; --it)
-	{
-		if (*it == '\n')
-		{
-			found = it;
-			break;
-		}
-	}
+    // 反向查找 '\n'：从 p-1 往 begin 扫
+    const char* found = nullptr;
+    for (const char* it = p - 1; it >= begin; --it)
+    {
+        if (*it == '\n')
+        {
+            found = it;
+            break;
+        }
+    }
 
-	if (!found)
-	{
-		// 这段里没有换行，不切割
-		return s;
-	}
+    if (!found)
+    {
+        // 这段里没有换行，不切割
+        return s;
+    }
 
-	const size_t splitIdx = found - begin + 1; // 包含这个 \n
-	savedPart.assign(begin, splitIdx);
-	return s.substr(splitIdx);
+    const size_t splitIdx = found - begin + 1; // 包含这个 \n
+    savedPart.assign(begin, splitIdx);
+    return s.substr(splitIdx);
 }
 
 
 struct loadPluginRes {
-	bool on;
-	bool changed;
+    bool on;
+    bool changed;
 };
 
 // 一块待绘制画面（共享屏幕 / 摄像头）
 struct fmTile {
-	ImTextureID tex{};
-	float ow{};
-	float oh{};
-	user::id_t id{};
-	std::string name{};
-	bool is_camera{ false };
+    ImTextureID tex{};
+    float ow{};
+    float oh{};
+    user::id_t id{};
+    std::string name{};
+    bool is_camera{ false };
 };
-
-// 浮动时保持画面宽高比（UserData 指向该窗的宽高比）
-static void fmAspectConstraint(ImGuiSizeCallbackData* data) {
-	const float ar = (data->UserData && *static_cast<const float*>(data->UserData) > 0.0f)
-		? *static_cast<const float*>(data->UserData) : (4.0f / 3.0f);
-	float w = data->DesiredSize.x;
-	const float dx = data->DesiredSize.x - data->CurrentSize.x;
-	const float dy = data->DesiredSize.y - data->CurrentSize.y;
-	if (std::abs(dy) > std::abs(dx)) {
-		w = data->DesiredSize.y * ar;
-	}
-	w = ImMax(w, 120.0f);
-	data->DesiredSize.x = w;
-	data->DesiredSize.y = w / ar;
-}
 
 // 附属面板（聊天/成员/设置/权限）停靠后原生标题栏被隐藏，右上角 × 随之消失；
 // 这里自绘一个关闭按钮，浮动/停靠两种状态都可用，点击后置 p_open=false。
 static void fmPanelCloseButton(bool* p_open) {
-	if (p_open == nullptr) { return; }
-	ImGuiWindow* const w = ImGui::GetCurrentWindow();
-	ImDrawList* const dl = ImGui::GetWindowDrawList();
-	const ImVec2 wp = w->Pos;
-	const ImVec2 ws = w->Size;
-	const float chip = 16.0f;
-	const ImVec2 cp(wp.x + ws.x - 6.0f - chip, wp.y + 4.0f);
-	const bool hot = (GImGui->HoveredWindow == w) &&
-		ImGui::IsMouseHoveringRect(cp, ImVec2(cp.x + chip, cp.y + chip), false);
-	if (hot) {
-		ImGui::SetHoveredID(ImGui::GetID("##panel_close"));
-		if (ImGui::IsMouseClicked(0)) {
-			ImGui::FocusWindow(w);
-			*p_open = false;
-		}
-	}
-	dl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
-	if (hot) {
-		dl->AddRectFilled(cp, ImVec2(cp.x + chip, cp.y + chip),
-			ImGui::GetColorU32(ImGuiCol_ButtonHovered), 0.0f);
-	}
-	const ImU32 col = ImGui::GetColorU32(ImGuiCol_Text);
-	dl->AddLine(ImVec2(cp.x + 4.5f, cp.y + 4.5f), ImVec2(cp.x + chip - 4.5f, cp.y + chip - 4.5f), col, 1.4f);
-	dl->AddLine(ImVec2(cp.x + chip - 4.5f, cp.y + 4.5f), ImVec2(cp.x + 4.5f, cp.y + chip - 4.5f), col, 1.4f);
-	dl->PopClipRect();
+    if (p_open == nullptr) { return; }
+    ImGuiWindow* const w = ImGui::GetCurrentWindow();
+    ImDrawList* const dl = ImGui::GetWindowDrawList();
+    const ImVec2 wp = w->Pos;
+    const ImVec2 ws = w->Size;
+    const float chip = 16.0f;
+    const ImVec2 cp(wp.x + ws.x - 6.0f - chip, wp.y + 4.0f);
+    const bool hot = (GImGui->HoveredWindow == w) &&
+        ImGui::IsMouseHoveringRect(cp, ImVec2(cp.x + chip, cp.y + chip), false);
+    if (hot) {
+        ImGui::SetHoveredID(ImGui::GetID("##panel_close"));
+        if (ImGui::IsMouseClicked(0)) {
+            ImGui::FocusWindow(w);
+            *p_open = false;
+        }
+    }
+    dl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
+    if (hot) {
+        dl->AddRectFilled(cp, ImVec2(cp.x + chip, cp.y + chip),
+            ImGui::GetColorU32(ImGuiCol_ButtonHovered), 0.0f);
+    }
+    const ImU32 col = ImGui::GetColorU32(ImGuiCol_Text);
+    dl->AddLine(ImVec2(cp.x + 4.5f, cp.y + 4.5f), ImVec2(cp.x + chip - 4.5f, cp.y + chip - 4.5f), col, 1.4f);
+    dl->AddLine(ImVec2(cp.x + chip - 4.5f, cp.y + 4.5f), ImVec2(cp.x + 4.5f, cp.y + chip - 4.5f), col, 1.4f);
+    dl->PopClipRect();
 }
 
-static inline loadPluginRes loadPlugin(const char* plug_type_dir, std::string& plug_dir, ClientApp* app, bool on, void (ClientApp::*load)(), void (ClientApp::* download)()) {
-	const bool on0 = on;
-	bool on1 = on0;
-	loadPluginRes res;
-	if (!on0) {
-		ui::TextMuted("%s", (char*)u8"插件目录");
-		ImGui::SetNextItemWidth(-FLT_MIN);
-		const char* preview = plug_dir.empty()
-			? (char*)u8"点击选择插件文件夹"
-			: plug_dir.c_str();
-		if (ImGui::BeginCombo("##plug_dir_select", preview, ImGuiComboFlags_None)) {
-			for (const auto& entry : fs::directory_iterator(plug_type_dir)) {
-				const std::string dir = entry.path().generic_string();
-				if (ImGui::Selectable(dir.c_str())) {
-					plug_dir = dir;
-					break;
-				}
-			}
-			ImGui::EndCombo();
-		}
-	}
-	else {
-		ui::TextMuted("%s", (char*)u8"插件目录");
-		ImGui::TextUnformatted(plug_dir.empty() ? (char*)u8"（已启用）" : plug_dir.c_str());
-	}
-	if (!plug_dir.empty()) {
-		ImGui::Checkbox((char*)u8"启用该插件", &on1);
-	}
-	//if (ImGui::BeginCombo("plugins", plug_dir.c_str())) {
-	//	if (!on0) {
-	//		std::string dir;
-	//		for (const auto& entry : fs::directory_iterator(plug_type_dir)) {
-	//			dir = entry.path().generic_string().c_str();
-	//			if (ImGui::Selectable(dir.c_str())) {
-	//				plug_dir = std::move(dir);
-	//				break;
-	//			}
-	//		}
-	//	}
-	//	ImGui::EndCombo();
-	//}
-	if (!plug_dir.empty()) {
-		ImGui::Checkbox("load", &on1);
-	}
-	if (on0 != on1) {
-		res.changed = true;
-		if (on1) {
-			(*app.*load)();
-		}
-		else {
-			(*app.*download)();
-		}
-	}
-	else {
-		res.changed = false;
-	}
-	res.on = on1;
-	return res;
+// 小窗口（聊天/成员/设置/权限）：和画面窗一样不参与中心停靠 ——
+// 不许停靠到中心节点（空节点也算），也不许叠到已存在的窗口上，所以永远不会变成一排 tab；
+// 并排分栏（拖到画面左/右/上/下边）照旧可用。
+static void fmSmallWindowNoCenterDock() {
+    ImGuiWindowClass wc{};
+    wc.DockNodeFlagsOverrideSet =
+        ImGuiDockNodeFlags_NoDockingOverOther | ImGuiDockNodeFlags_NoDockingOverEmpty;
+    ImGui::SetNextWindowClass(&wc); // ImGui 内部拷贝，栈上对象安全
+}
+
+static inline loadPluginRes loadPlugin(const char* plug_type_dir, std::string& plug_dir, ClientApp* app, bool on, void (ClientApp::* load)(), void (ClientApp::* download)()) {
+    const bool on0 = on;
+    bool on1 = on0;
+    loadPluginRes res;
+    if (!on0) {
+        ui::TextMuted("%s", (char*)u8"插件目录");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        const char* preview = plug_dir.empty()
+            ? (char*)u8"点击选择插件文件夹"
+            : plug_dir.c_str();
+        if (ImGui::BeginCombo("##plug_dir_select", preview, ImGuiComboFlags_None)) {
+            for (const auto& entry : fs::directory_iterator(plug_type_dir)) {
+                const std::string dir = entry.path().generic_string();
+                if (ImGui::Selectable(dir.c_str())) {
+                    plug_dir = dir;
+                    break;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+    else {
+        ui::TextMuted("%s", (char*)u8"插件目录");
+        ImGui::TextUnformatted(plug_dir.empty() ? (char*)u8"（已启用）" : plug_dir.c_str());
+    }
+    if (!plug_dir.empty()) {
+        ImGui::Checkbox((char*)u8"启用该插件", &on1);
+    }
+    //if (ImGui::BeginCombo("plugins", plug_dir.c_str())) {
+    //	if (!on0) {
+    //		std::string dir;
+    //		for (const auto& entry : fs::directory_iterator(plug_type_dir)) {
+    //			dir = entry.path().generic_string().c_str();
+    //			if (ImGui::Selectable(dir.c_str())) {
+    //				plug_dir = std::move(dir);
+    //				break;
+    //			}
+    //		}
+    //	}
+    //	ImGui::EndCombo();
+    //}
+    if (!plug_dir.empty()) {
+        ImGui::Checkbox("load", &on1);
+    }
+    if (on0 != on1) {
+        res.changed = true;
+        if (on1) {
+            (*app.*load)();
+        }
+        else {
+            (*app.*download)();
+        }
+    }
+    else {
+        res.changed = false;
+    }
+    res.on = on1;
+    return res;
 }
 
 inline ClientApp::Page ClientApp::Show() {
-	initBeforeShow();
+    initBeforeShow();
 
-	//constexpr size_t thread_count = 10;
+    //constexpr size_t thread_count = 10;
 
-	DEFER{ [this]() {
-		//client.Close();
-		//client_audio.Close();
-		//for (size_t i = 0;i < thread_count;++i) {
-			//p_show.wait_threads.acquire();
-		//}
-		restoreAfterShow();
-	} };
+    DEFER{ [this]() {
+        //client.Close();
+        //client_audio.Close();
+        //for (size_t i = 0;i < thread_count;++i) {
+            //p_show.wait_threads.acquire();
+        //}
+        restoreAfterShow();
+    } };
 
-	bool windowClosed = false;
-	{
+    bool windowClosed = false;
+    {
 
-		std::jthread threads[] = {
-			std::jthread{ &ClientApp::audioMix, this },
-			std::jthread{ &ClientApp::Send, this },
-			std::jthread{ &ClientApp::Receive, this },
-			std::jthread{ &ClientApp::audioSend, this },
-			std::jthread{ &ClientApp::audioRecv, this },
-			std::jthread{ &ClientApp::ScreenCaptureEncode, this },
-			std::jthread{ &ClientApp::ScreenDecode, this },
-			std::jthread{ &ClientApp::CameraCaptureThread, this },
-			std::jthread{ &ClientApp::CameraCaptureEncode, this },
-			std::jthread{ &ClientApp::CameraDecode, this },
-		};
+        std::jthread threads[] = {
+            std::jthread{ &ClientApp::audioMix, this },
+            std::jthread{ &ClientApp::Send, this },
+            std::jthread{ &ClientApp::Receive, this },
+            std::jthread{ &ClientApp::audioSend, this },
+            std::jthread{ &ClientApp::audioRecv, this },
+            std::jthread{ &ClientApp::ScreenCaptureEncode, this },
+            std::jthread{ &ClientApp::ScreenDecode, this },
+            std::jthread{ &ClientApp::CameraCaptureThread, this },
+            std::jthread{ &ClientApp::CameraCaptureEncode, this },
+            std::jthread{ &ClientApp::CameraDecode, this },
+        };
 
-		//static_assert(thread_count == sizeof(threads) / sizeof(std::jthread));
+        //static_assert(thread_count == sizeof(threads) / sizeof(std::jthread));
 
-		ui.video.encode.wait_wh.acquire();
-		const int sc_width{ ui.video.encode.width };
-		const int sc_height{ ui.video.encode.height };
+        ui.video.encode.wait_wh.acquire();
+        const int sc_width{ ui.video.encode.width };
+        const int sc_height{ ui.video.encode.height };
 
-		ui.camera.encode.wait_wh.acquire();
-		const int cam_width{ ui.camera.encode.width };
-		const int cam_height{ ui.camera.encode.height };
+        ui.camera.encode.wait_wh.acquire();
+        const int cam_width{ ui.camera.encode.width };
+        const int cam_height{ ui.camera.encode.height };
 
-		//assert(thread_count == threads.size());
+        //assert(thread_count == threads.size());
 
-		glfwSetWindowTitle(window->m_get, ("client: " + logger.name).c_str());
+        glfwSetWindowTitle(window->m_get, ("client: " + logger.name).c_str());
 
-		struct imgStruct {
-			float pos[3];
-			float texCoords[2];
-		};
+        struct imgStruct {
+            float pos[3];
+            float texCoords[2];
+        };
 
-		std::vector<gl::Texture2D> imgs;
-		////gl::Texture2D img(1, 1, { 0x33,0x33,0x33,0xFF }, gl::GpuTextureFmt::RGBA8, gl::TextureFmt::BGRA, 4);
-		std::vector<gl::Texture2D> camTextures;
-		////gl::Texture2D camTexture(1, 1, { 0,0,0,0 }, gl::GpuTextureFmt::RGBA8, gl::TextureFmt::BGRA, 4);
-		//std::vector<uint8_t> camPixelBuffer;
-		//ST::DecodedFrame cam_frame;
+        std::vector<gl::Texture2D> imgs;
+        ////gl::Texture2D img(1, 1, { 0x33,0x33,0x33,0xFF }, gl::GpuTextureFmt::RGBA8, gl::TextureFmt::BGRA, 4);
+        std::vector<gl::Texture2D> camTextures;
+        ////gl::Texture2D camTexture(1, 1, { 0,0,0,0 }, gl::GpuTextureFmt::RGBA8, gl::TextureFmt::BGRA, 4);
+        //std::vector<uint8_t> camPixelBuffer;
+        //ST::DecodedFrame cam_frame;
 
-		std::unique_ptr<std::jthread> threadVideoRecord;
-		std::unique_ptr<std::jthread> threadTranslate;
+        std::unique_ptr<std::jthread> threadVideoRecord;
+        std::unique_ptr<std::jthread> threadTranslate;
 
 #if USE_IMGUI
-		bool save_words_message{};
-		std::string words_message_tobesaved;
+        bool save_words_message{};
+        std::string words_message_tobesaved;
 #endif
 
-		boost::float64_t d_time = 0;
-		float fps = 0;
-		bool show_chat = false;
-		bool show_members = false;
-		bool show_settings = false;   // 每次进会议默认全关，不沿用上次
-		bool show_host = false;
-		bool hide_toolbar = false;   // 会议页“隐藏”按钮：把顶部那一行工具栏收起来
-		bool at_bottom = true;
-		bool focus_chat = false;
-		int max_history_bytes = 2048;
+        boost::float64_t d_time = 0;
+        float fps = 0;
+        bool show_chat = false;
+        bool show_members = false;
+        bool show_settings = false;   // 每次进会议默认全关，不沿用上次
+        bool show_host = false;
+        bool hide_toolbar = false;   // Esc 键控制：把顶部那一行工具栏收起来 / 叫回来
+        bool at_bottom = true;
+        bool focus_chat = false;
+        int max_history_bytes = 2048;
 
-		// 本帧收集到的画面
-		std::vector<fmTile> screen_tiles;
-		std::vector<fmTile> camera_tiles;
-		// 每个画面小窗口各自的宽高比（供 SetNextWindowSizeConstraints 回调读取，必须逐窗独立）
-		std::vector<float> ar_store;
-		// 本帧点了关闭的画面（成员）
-		std::vector<user::id_t> tile_close_ids;
-		struct Mid {
-			char words_msg_buf[sizeof(ui.send.words_msg.buf)]{};
-			char name_buf[2 * sizeof(p1.name)]{};
-			char rename[sizeof(p1.name)]{};
-			uint32_t room_passwd{ Room::invalid_passwd };
-			std::string summary_model{};
-		} mid;
-		//std::shared_ptr<ST::DecodedFrame> decodedFrame;
+        // 本帧收集到的画面
+        std::vector<fmTile> screen_tiles;
+        std::vector<fmTile> camera_tiles;
+        // 本帧点了关闭的画面（成员）
+        std::vector<user::id_t> tile_close_ids;
+        struct Mid {
+            char words_msg_buf[sizeof(ui.send.words_msg.buf)]{};
+            char name_buf[2 * sizeof(p1.name)]{};
+            char rename[sizeof(p1.name)]{};
+            uint32_t room_passwd{ Room::invalid_passwd };
+            std::string summary_model{};
+        } mid;
+        //std::shared_ptr<ST::DecodedFrame> decodedFrame;
 
 
-		auto last_time = std::chrono::steady_clock::now();
-		auto renderDealing = [&]() {
-			const auto target_interval = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-				std::chrono::duration<boost::float64_t>(1.0 / get(ui.video.fps))
-			);
-			auto next_frame = last_time + target_interval;
-			std::this_thread::sleep_until(next_frame);
-			last_time = next_frame;
+        auto last_time = std::chrono::steady_clock::now();
+        auto renderDealing = [&]() {
+            const auto target_interval = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<boost::float64_t>(1.0 / get(ui.video.fps))
+            );
+            auto next_frame = last_time + target_interval;
+            std::this_thread::sleep_until(next_frame);
+            last_time = next_frame;
 
 #if USE_IMGUI
-			// Start the Dear ImGui frame
-			ImGui_ImplOpenGL3_NewFrame();
-			ImGui_ImplGlfw_NewFrame();
-			ImGui::NewFrame();
+            // Start the Dear ImGui frame
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplGlfw_NewFrame();
+            ImGui::NewFrame();
 #endif
 
-			glClearColor(0.1f, 0.1f, 0.1f, 0.1f);
-			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-			//shader.use();
-			//vaoImg.bind();
-			//gl::draw(eboImg, gl::DrawMode::TRIANGLES);
+            glClearColor(0.1f, 0.1f, 0.1f, 0.1f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            //shader.use();
+            //vaoImg.bind();
+            //gl::draw(eboImg, gl::DrawMode::TRIANGLES);
 
-			DEFER{
-				[this]() {window->swapBuffers();}
-			};
+            DEFER{
+                [this]() {window->swapBuffers();}
+            };
 
 #if USE_IMGUI
-                const ImGuiViewport* const vp = ImGui::GetMainViewport();
-                const float toolbar_h = 64.0f;
-                const bool am_host = isHost<true>();
-                // 隐藏工具栏后画面区占满整个窗口
-                const float top_h = hide_toolbar ? 0.0f : toolbar_h;
+            const ImGuiViewport* const vp = ImGui::GetMainViewport();
+            const float toolbar_h = 64.0f;
+            const bool am_host = isHost<true>();
+            // 隐藏工具栏后画面区占满整个窗口
+            const float top_h = hide_toolbar ? 0.0f : toolbar_h;
 
-                // ==================== 顶部工具栏 ====================
-                char status_text[512]{};
-                {
-                    std::lock_guard lk(logger.mtx_name);
-                    std::snprintf(status_text, sizeof(status_text), (char*)u8"房间 %u · %s",
-                        (unsigned)(logger.room_id), logger.name.c_str());
-                }
-                const bool camera_on = get(ui.send.share_camera);
-                const bool audio_on = get(ui.send.share_audio);
-                const bool video_on = get(ui.send.share_video);
-                // 主持人开了“保持全员静音”时，成员本端的音频按钮变灰不可点（is_muted_keep 由收到的 faudio 标志更新）
-                const bool audio_locked = !am_host && get(ui.room_user.is_muted_keep);
+            // ==================== 顶部工具栏 ====================
+            char status_text[512]{};
+            {
+                std::lock_guard lk(logger.mtx_name);
+                std::snprintf(status_text, sizeof(status_text), (char*)u8"房间 %u · %s",
+                    (unsigned)(logger.room_id), logger.name.c_str());
+            }
+            const bool camera_on = get(ui.send.share_camera);
+            const bool audio_on = get(ui.send.share_audio);
+            const bool video_on = get(ui.send.share_video);
+            // 主持人开了“保持全员静音”时，成员本端的音频按钮变灰不可点（is_muted_keep 由收到的 faudio 标志更新）
+            const bool audio_locked = !am_host && get(ui.room_user.is_muted_keep);
 
-                ui::ToolbarItem toolbar_items[9] = {
-                    // 最左是“隐藏”，在聊天左边
-                    { (char*)u8"隐藏",     false,                        false },
-                    { (char*)u8"聊天",     show_chat,                    false },
-                    { (char*)u8"成员",     show_members,                 false },
-                    { (char*)u8"摄像头",   camera_on,                    false },
-                    { (char*)u8"音频",     audio_on,                     false, audio_locked },
-                    { (char*)u8"共享屏幕", video_on,                     false },
-                    { (char*)u8"设置",     show_settings,                false },
-                    { (char*)u8"权限",     show_host && am_host,          false, !am_host },
-                    // 主持人看到“结束会议”，普通成员看到“离开会议”（同一个退出动作）
-                    { am_host ? (char*)u8"结束会议" : (char*)u8"离开会议", false, true },
-                };
-                // 原版逻辑：Esc 键开关“设置”窗口
-                if (ImGui::IsKeyPressed(ImGuiKey_Escape)) { show_settings = !show_settings; }
+            ui::ToolbarItem toolbar_items[8] = {
+                { (char*)u8"聊天",     show_chat,                    false },
+                { (char*)u8"成员",     show_members,                 false },
+                { (char*)u8"摄像头",   camera_on,                    false },
+                { (char*)u8"音频",     audio_on,                     false, audio_locked },
+                { (char*)u8"共享屏幕", video_on,                     false },
+                { (char*)u8"设置",     show_settings,                false },
+                { (char*)u8"权限",     show_host && am_host,          false, !am_host },
+                // 主持人看到“结束会议”，普通成员看到“离开会议”（同一个退出动作）
+                { am_host ? (char*)u8"结束会议" : (char*)u8"离开会议", false, true },
+            };
+            // Esc 键：收起 / 叫回顶部工具栏
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape)) { hide_toolbar = !hide_toolbar; }
 
-                if (!hide_toolbar) {
-                    const int clicked = ui::TopToolbar(status_text, toolbar_items, 9, toolbar_h);                    if (clicked == 0)      { hide_toolbar = true; }
-                    else if (clicked == 1) { show_chat = !show_chat; if (show_chat) { focus_chat = true; } }
-                    else if (clicked == 2) { show_members = !show_members; }
-                    else if (clicked == 3) { set(ui.send.share_camera, !camera_on); }
-                    else if (clicked == 4) { set(ui.send.share_audio, !audio_on); }
-                    else if (clicked == 5) { set(ui.send.share_video, !video_on); }
-                    else if (clicked == 6) { show_settings = !show_settings; }
-                    else if (clicked == 7) { if (am_host) { show_host = !show_host; } }
-                    else if (clicked == 8) { p_show.setEnd(true, ShowPara::End::Return); }
-                }
+            if (!hide_toolbar) {
+                const int clicked = ui::TopToolbar(status_text, toolbar_items, 8, toolbar_h);
+                if (clicked == 0) { show_chat = !show_chat; if (show_chat) { focus_chat = true; } }
+                else if (clicked == 1) { show_members = !show_members; }
+                else if (clicked == 2) { set(ui.send.share_camera, !camera_on); }
+                else if (clicked == 3) { set(ui.send.share_audio, !audio_on); }
+                else if (clicked == 4) { set(ui.send.share_video, !video_on); }
+                else if (clicked == 5) { show_settings = !show_settings; }
+                else if (clicked == 6) { if (am_host) { show_host = !show_host; } }
+                else if (clicked == 7) { p_show.setEnd(true, ShowPara::End::Return); }
+            }
 
-                // ==================== 收集画面（纹理更新 + 网格数据） ====================
-                screen_tiles.clear();
-                camera_tiles.clear();
-                {
-                    std::lock_guard lock{ ui.room_user.mtx_chosen_users };
-                    ::resize_emplace(camTextures, ui.room_user.chosen_users.size(), 1, 1,
-                        std::vector<uint8_t>{ 0,0,0,0 }, gl::GpuTextureFmt::RGBA8, gl::TextureFmt::BGRA, 4);
-                    ::resize_emplace(imgs, ui.room_user.chosen_users.size(), 1, 1,
-                        std::vector<uint8_t>{ 0x33,0x33,0x33,0xFF }, gl::GpuTextureFmt::RGBA8, gl::TextureFmt::BGRA, 4);
+            // ==================== 收集画面（纹理更新 + 网格数据） ====================
+            screen_tiles.clear();
+            camera_tiles.clear();
+            {
+                std::lock_guard lock{ ui.room_user.mtx_chosen_users };
+                ::resize_emplace(camTextures, ui.room_user.chosen_users.size(), 1, 1,
+                    std::vector<uint8_t>{ 0, 0, 0, 0 }, gl::GpuTextureFmt::RGBA8, gl::TextureFmt::BGRA, 4);
+                ::resize_emplace(imgs, ui.room_user.chosen_users.size(), 1, 1,
+                    std::vector<uint8_t>{ 0x33, 0x33, 0x33, 0xFF }, gl::GpuTextureFmt::RGBA8, gl::TextureFmt::BGRA, 4);
 
-                    size_t i = 0;
-                    for (const auto& chosen_user : ui.room_user.chosen_users) {
-                        const user::id_t target_id = chosen_user.first;
-                        auto& camTexture = camTextures[i];
-                        auto& img = imgs[i];
+                size_t i = 0;
+                for (const auto& chosen_user : ui.room_user.chosen_users) {
+                    const user::id_t target_id = chosen_user.first;
+                    auto& camTexture = camTextures[i];
+                    auto& img = imgs[i];
 
-                        // ---- 摄像头帧 ----
-                        auto& total_camera_frames = chosen_user.second->total_camera_frames;
-                        auto& cam_frame = chosen_user.second->cam_frame;
-                        const auto rv_cam_orig_w = get(chosen_user.second->rv_cam_orig_w);
-                        const auto rv_cam_orig_h = get(chosen_user.second->rv_cam_orig_h);
-                        if (!total_camera_frames.empty()) { total_camera_frames.pop(cam_frame); }
-                        {
-                            const int cam_w = cam_frame.width;
-                            const int cam_h = cam_frame.height;
-                            if (cam_w > 0 && cam_h > 0 && cam_frame.rgba.size() == (size_t)cam_w * cam_h * 4) {
-                                camTexture.bindTo(0);
-                                camTexture.resize(nullptr, cam_w, cam_h, 4);
-                                camTexture.resetData(cam_frame.rgba, 4);
-                            }
+                    // ---- 摄像头帧 ----
+                    auto& total_camera_frames = chosen_user.second->total_camera_frames;
+                    auto& cam_frame = chosen_user.second->cam_frame;
+                    const auto rv_cam_orig_w = get(chosen_user.second->rv_cam_orig_w);
+                    const auto rv_cam_orig_h = get(chosen_user.second->rv_cam_orig_h);
+                    if (!total_camera_frames.empty()) { total_camera_frames.pop(cam_frame); }
+                    {
+                        const int cam_w = cam_frame.width;
+                        const int cam_h = cam_frame.height;
+                        if (cam_w > 0 && cam_h > 0 && cam_frame.rgba.size() == (size_t)cam_w * cam_h * 4) {
+                            camTexture.bindTo(0);
+                            camTexture.resize(nullptr, cam_w, cam_h, 4);
+                            camTexture.resetData(cam_frame.rgba, 4);
                         }
-
-                        // ---- 共享屏幕帧 ----
-                        auto& total_video_frames_v1 = chosen_user.second->total_video_frames_v1;
-                        auto& decodedFrame = chosen_user.second->decodedFrame;
-                        const auto rv_sc_orig_w = get(chosen_user.second->rv_sc_orig_w);
-                        const auto rv_sc_orig_h = get(chosen_user.second->rv_sc_orig_h);
-                        if (!total_video_frames_v1.empty()) { total_video_frames_v1.pop(decodedFrame); }
-
-                        // ---- 该成员的状态与名字 ----
-                        std::string name{};
-                        bool share_camera{};
-                        bool share_video{};
-                        {
-                            std::lock_guard ulk(mtx_users);
-                            auto it = users.find(target_id);
-                            if (it != users.end()) {
-                                name = it->second.name;
-                                share_camera = get(it->second.share_camera);
-                                share_video = get(it->second.share_video);
-                            }
-                        }
-
-                        if (decodedFrame && decodedFrame->width > 0 && decodedFrame->height > 0 &&
-                            decodedFrame->rgba.size() == (size_t)decodedFrame->width * decodedFrame->height * 4) {
-                            img.bindTo(0);
-                            if (share_video) {
-                                img.resize(nullptr, decodedFrame->width, decodedFrame->height, 4);
-                                img.resetData(decodedFrame->rgba, 4);
-                            }
-                            else {
-                                img.resize(nullptr, 1, 1, 4);
-                                img.resetData({ 0,0,0,0 }, 4);
-                            }
-                        }
-
-                        if (share_video) {
-                            fmTile tile{};
-                            tile.tex = img.id();
-                            tile.ow = static_cast<float>(rv_sc_orig_w);
-                            tile.oh = static_cast<float>(rv_sc_orig_h);
-                            tile.name = name;
-                            tile.id = target_id;
-                            tile.is_camera = false;
-                            screen_tiles.push_back(std::move(tile));
-                        }
-                        if (share_camera) {
-                            fmTile tile{};
-                            tile.tex = camTexture.id();
-                            tile.ow = static_cast<float>(rv_cam_orig_w);
-                            tile.oh = static_cast<float>(rv_cam_orig_h);
-                            tile.name = name;
-                            tile.id = target_id;
-                            tile.is_camera = true;
-                            camera_tiles.push_back(std::move(tile));
-                        }
-
-                        ++i;
                     }
+
+                    // ---- 共享屏幕帧 ----
+                    auto& total_video_frames_v1 = chosen_user.second->total_video_frames_v1;
+                    auto& decodedFrame = chosen_user.second->decodedFrame;
+                    const auto rv_sc_orig_w = get(chosen_user.second->rv_sc_orig_w);
+                    const auto rv_sc_orig_h = get(chosen_user.second->rv_sc_orig_h);
+                    if (!total_video_frames_v1.empty()) { total_video_frames_v1.pop(decodedFrame); }
+
+                    // ---- 该成员的状态与名字 ----
+                    std::string name{};
+                    bool share_camera{};
+                    bool share_video{};
+                    {
+                        std::lock_guard ulk(mtx_users);
+                        auto it = users.find(target_id);
+                        if (it != users.end()) {
+                            name = it->second.name;
+                            share_camera = get(it->second.share_camera);
+                            share_video = get(it->second.share_video);
+                        }
+                    }
+
+                    if (decodedFrame && decodedFrame->width > 0 && decodedFrame->height > 0 &&
+                        decodedFrame->rgba.size() == (size_t)decodedFrame->width * decodedFrame->height * 4) {
+                        img.bindTo(0);
+                        if (share_video) {
+                            img.resize(nullptr, decodedFrame->width, decodedFrame->height, 4);
+                            img.resetData(decodedFrame->rgba, 4);
+                        }
+                        else {
+                            img.resize(nullptr, 1, 1, 4);
+                            img.resetData({ 0,0,0,0 }, 4);
+                        }
+                    }
+
+                    if (share_video) {
+                        fmTile tile{};
+                        tile.tex = img.id();
+                        tile.ow = static_cast<float>(rv_sc_orig_w);
+                        tile.oh = static_cast<float>(rv_sc_orig_h);
+                        tile.name = name;
+                        tile.id = target_id;
+                        tile.is_camera = false;
+                        screen_tiles.push_back(std::move(tile));
+                    }
+                    if (share_camera) {
+                        fmTile tile{};
+                        tile.tex = camTexture.id();
+                        tile.ow = static_cast<float>(rv_cam_orig_w);
+                        tile.oh = static_cast<float>(rv_cam_orig_h);
+                        tile.name = name;
+                        tile.id = target_id;
+                        tile.is_camera = true;
+                        camera_tiles.push_back(std::move(tile));
+                    }
+
+                    ++i;
                 }
+            }
 
-                // ==================== 会议画面区====================
-                std::vector<const fmTile*> view_tiles;
-                view_tiles.reserve(screen_tiles.size() + camera_tiles.size());
-                for (const auto& t : screen_tiles) { view_tiles.push_back(&t); }
-                for (const auto& t : camera_tiles) { view_tiles.push_back(&t); }
+            // ==================== 会议画面区====================
+            std::vector<const fmTile*> view_tiles;
+            view_tiles.reserve(screen_tiles.size() + camera_tiles.size());
+            for (const auto& t : screen_tiles) { view_tiles.push_back(&t); }
+            for (const auto& t : camera_tiles) { view_tiles.push_back(&t); }
 
-                const ImVec2 area_pos(vp->WorkPos.x, vp->WorkPos.y + top_h);
-                const ImVec2 area_size(vp->WorkSize.x, vp->WorkSize.y - top_h);
-                // 会议停靠节点：占满工具栏下方的画面区（原九宫格黑框位置），画面/聊天/成员等窗都停靠到这里
-                const ImGuiID meeting_dock = ImGui::GetID("##meeting_dock");
-                {
-                    ImGui::SetNextWindowPos(area_pos);
-                    ImGui::SetNextWindowSize(area_size);
-                    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            // 画面窗槽位 = 「该成员在本次会话里进入的顺序位置」。
+            // 谁先进谁占先的槽；有人离开就让位、后面的人自动顶上（索引压缩），
+            // 所以槽号数量恒等于当前成员数，imgui.ini 里画面窗条目最多「成员数 × 2」。
+            // 关掉客户端再开：进入顺序从头再来，第 1 个进来的仍落槽 0，
+            // 复用的就是槽 0 上次被摆的位置 —— 索引一样，布局就一样。
+            static std::vector<user::id_t> tile_join_order;
+            {
+                std::lock_guard lk_slot(mtx_users);
+                for (auto it = tile_join_order.begin(); it != tile_join_order.end(); ) {
+                    it = (users.find(*it) == users.end()) ? tile_join_order.erase(it) : (it + 1);
+                }
+            }
+
+            const ImVec2 area_pos(vp->WorkPos.x, vp->WorkPos.y + top_h);
+            const ImVec2 area_size(vp->WorkSize.x, vp->WorkSize.y - top_h);
+
+            // 会议停靠节点：占满工具栏下方的画面区（原九宫格黑框位置），画面/聊天/成员等窗都停靠到这里
+            const ImGuiID meeting_dock = ImGui::GetID("##meeting_dock");
+            {
+                ImGui::SetNextWindowPos(area_pos);
+                ImGui::SetNextWindowSize(area_size);
+                ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                ImGui::Begin("##meeting_dock_host", nullptr,
+                    ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                    ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoDocking |
+                    ImGuiWindowFlags_NoSavedSettings);
+                ImGui::DockSpace(meeting_dock, ImVec2(0.0f, 0.0f),
+                    ImGuiDockNodeFlags_PassthruCentralNode | ImGuiDockNodeFlags_HiddenTabBar);
+                ImGui::End();
+                ImGui::PopStyleVar(1);
+                ImGui::PopStyleColor();
+            }
+
+            ImDrawList* const stage_dl = ImGui::GetBackgroundDrawList();
+
+            if (view_tiles.empty()) {
+                const char* const hint = (char*)u8"暂无画面：打开摄像头，或在「成员」里勾选要观看的人";
+                if (stage_dl) {
+                    const ImVec2 hint_size = ImGui::CalcTextSize(hint);
+                    stage_dl->AddText(
+                        ImVec2(area_pos.x + (area_size.x - hint_size.x) * 0.5f,
+                            area_pos.y + (area_size.y - hint_size.y) * 0.5f),
+                        IM_COL32(160, 165, 175, 255), hint);
+                }
+            }
+            else {
+                for (size_t idx = 0; idx < view_tiles.size(); ++idx) {
+                    const fmTile& tile = *view_tiles[idx];
+                    const float fallback_ar = tile.is_camera ? (4.0f / 3.0f) : (16.0f / 9.0f);
+                    const float ar = (tile.ow > 0.0f && tile.oh > 0.0f) ? (tile.ow / tile.oh) : fallback_ar;
+                    const uint64_t tile_key = static_cast<uint64_t>(tile.id) * 2u + (tile.is_camera ? 1u : 0u);
+
+                    // ---- 兜底摆位：只在这个人的画面第一次出现时用一次，之后不再干预 ----
+                    // 自由浮动时，位置和尺寸由 ImGui 按窗口名记住，重进房间照上次的样子摆回来。
+                    // 如果被拖进 DockSpace 停靠了，几何就交给停靠节点（节点不持久，退房即散，
+                    // 重进房间会回到浮动状态，位置仍是 ini 里记的这个值）。
+                    const int n_tiles = static_cast<int>(view_tiles.size());
+                    const int grid_cols = (n_tiles <= 1) ? 1 : (n_tiles <= 4 ? 2 : 3);
+                    const int grid_rows = (n_tiles + grid_cols - 1) / grid_cols;
+                    const float cell_gap = 10.0f;
+                    const float cell_w = (area_size.x - cell_gap * (grid_cols + 1)) / grid_cols;
+                    const float cell_h = (area_size.y - cell_gap * (grid_rows + 1)) / grid_rows;
+
+                    const std::string label = tile.name
+                        + (tile.is_camera ? (char*)u8" 的摄像头" : (char*)u8" 的屏幕");
+                    // 窗口 ID 用「槽号 + 画面类型」，既不用 socket 号（每次进房间都变），
+                    // 也不直接用人名（每换一个名字就在 ini 里多一条 [Window]，没有上界）。
+                    // 槽号就是进入顺序里的位置：不进成员表里的（比如自己的摄像头）追加到队尾。
+                    int tile_slot = -1;
+                    for (size_t s = 0; s < tile_join_order.size(); ++s) {
+                        if (tile_join_order[s] == tile.id) { tile_slot = static_cast<int>(s); break; }
+                    }
+                    if (tile_slot < 0) {
+                        tile_slot = static_cast<int>(tile_join_order.size());
+                        tile_join_order.push_back(tile.id);
+                    }
+                    const std::string tile_sid = std::string("tile")
+                        + std::to_string(tile_slot) + (tile.is_camera ? "c" : "s");
+                    // 名字照旧：tab 上显示的就是 label（人名 + 的摄像头/屏幕）；### 之后才是窗口 ID，
+                    // ini 里也只存 "###" 后面这段，所以不会因为人名变多而增长。
+                    const std::string title = label + "###" + tile_sid;
+
+                    const int tile_col = static_cast<int>(idx) % grid_cols;
+                    const int tile_row = static_cast<int>(idx) / grid_cols;
+                    const ImVec2 tile_pos(area_pos.x + cell_gap + tile_col * (cell_w + cell_gap),
+                        area_pos.y + cell_gap + tile_row * (cell_h + cell_gap));
+                    // 只放开"能停靠"，不自动落位：画面窗照旧浮动、按槽号记住位置，要停就自己拖过去。
+                    // NoDockingOverMe = 别的窗口不许叠到我这个节点上 —— 所以两路画面永远不会变成 tab，
+                    // 只能左右/上下分屏。（停靠区中间留给第一路画面占满，第二路开始只能拖到边上去分栏。）
+                    ImGuiWindowClass tile_wc{};
+                    tile_wc.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoDockingOverMe;
+                    ImGui::SetNextWindowClass(&tile_wc);
+                    ImGui::SetNextWindowPos(tile_pos, ImGuiCond_FirstUseEver);
+                    ImGui::SetNextWindowSize(ImVec2(cell_w, cell_h), ImGuiCond_FirstUseEver);
+
+                    // 深色无边框、无圆角、零内边距；无原生标题栏，标题自绘叠在画面上
+                    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.08f, 0.10f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
                     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-                    ImGui::Begin("##meeting_dock_host", nullptr,
-                        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                        ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoDocking |
-                        ImGuiWindowFlags_NoSavedSettings);
-                    ImGui::DockSpace(meeting_dock, ImVec2(0.0f, 0.0f),
-                        ImGuiDockNodeFlags_PassthruCentralNode | ImGuiDockNodeFlags_HiddenTabBar |
-                        ImGuiDockNodeFlags_NoDockingOverOther);
+                    ImGui::Begin(title.c_str(), nullptr,
+                        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+                        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                    ImGuiWindow* const cur = ImGui::GetCurrentWindow();
+                    ImDrawList* const wdl = ImGui::GetWindowDrawList();
+                    const ImVec2 wp = cur->Pos;
+                    const ImVec2 ws = cur->Size;
+
+                    // ---- 画面本体：直接用 drawlist 画在内容区（不产生 item，窗口尺寸不会被内容反推着抖） ----
+                    {
+                        const ImVec2 cpos = ImGui::GetCursorScreenPos();
+                        const ImVec2 csize = ImGui::GetContentRegionAvail();
+                        if (csize.x > 1.0f && csize.y > 1.0f) {
+                            const float img_ar = (tile.ow > 0.0f && tile.oh > 0.0f) ? (tile.ow / tile.oh) : ar;
+                            float dw = csize.x;
+                            float dh = dw / img_ar;
+                            if (dh > csize.y) {
+                                dh = csize.y;
+                                dw = dh * img_ar;
+                            }
+                            const ImVec2 p0(cpos.x + (csize.x - dw) * 0.5f, cpos.y + (csize.y - dh) * 0.5f);
+                            const ImVec2 p1(p0.x + dw, p0.y + dh);
+                            const ImVec2 uv0 = tile.is_camera ? ImVec2(0.0f, 1.0f) : ImVec2(0.0f, 0.0f);
+                            const ImVec2 uv1 = tile.is_camera ? ImVec2(1.0f, 0.0f) : ImVec2(1.0f, 1.0f);
+                            wdl->AddImage(tile.tex, p0, p1, uv0, uv1, IM_COL32_WHITE);
+                        }
+                    }
+
+                    // ---- 标题条高度（关闭按钮垂直居中、标题叠层用） ----
+                    const float drag_h = 26.0f;
+
+                    // ---- 关闭按钮（右上，先算命中，拖拽时避开它） ----
+                    ImGui::PushID(static_cast<int>(tile_key));
+                    const float chip_sz = 16.0f;
+                    const ImVec2 chip_close(wp.x + ws.x - 6.0f - chip_sz, wp.y + (drag_h - chip_sz) * 0.5f);
+                    const bool on_this_window = (GImGui->HoveredWindow == cur);
+                    const ImU32 icon_col = IM_COL32(235, 238, 245, 255);
+
+                    bool close_hot = false, close_clicked = false;
+                    {
+                        wdl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
+                        close_hot = on_this_window && ImGui::IsMouseHoveringRect(
+                            chip_close, ImVec2(chip_close.x + chip_sz, chip_close.y + chip_sz), false);
+                        if (close_hot) {
+                            ImGui::SetHoveredID(ImGui::GetID("##chip_close"));
+                            close_clicked = ImGui::IsMouseClicked(0);
+                        }
+                        wdl->PopClipRect();
+                    }
+
+                    // ---- 拖动交给 ImGui 原生流程 ----
+                    // 自绘的 SetWindowPos 会绕过 ImGui 的 MoveWindow，而停靠拖放正是挂在它上面
+                    //（BeginDockableDragDropSource 断言 g.MovingWindow == window，imgui.cpp:21355-21356），
+                    // 所以要让"拖进停靠区"能生效，这里必须交回原生拖动。
+
+                    // ---- 标题叠层：左上半透明底 + 白字，直接压在画面上 ----
+                    const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+                    wdl->AddRectFilled(ImVec2(wp.x + 4.0f, wp.y + 4.0f),
+                        ImVec2(wp.x + 4.0f + ts.x + 12.0f, wp.y + 4.0f + ts.y + 8.0f),
+                        IM_COL32(0, 0, 0, 150), 0.0f);
+                    wdl->AddText(ImVec2(wp.x + 10.0f, wp.y + 8.0f), IM_COL32_WHITE, label.c_str());
+
+                    // ---- 关闭按钮视觉 ----
+                    {
+                        wdl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
+                        if (close_hot) {
+                            wdl->AddRectFilled(chip_close, ImVec2(chip_close.x + chip_sz, chip_close.y + chip_sz),
+                                IM_COL32(255, 255, 255, 40), 0.0f);
+                        }
+                        wdl->AddLine(ImVec2(chip_close.x + 4.5f, chip_close.y + 4.5f),
+                            ImVec2(chip_close.x + chip_sz - 4.5f, chip_close.y + chip_sz - 4.5f), icon_col, 1.4f);
+                        wdl->AddLine(ImVec2(chip_close.x + chip_sz - 4.5f, chip_close.y + 4.5f),
+                            ImVec2(chip_close.x + 4.5f, chip_close.y + chip_sz - 4.5f), icon_col, 1.4f);
+                        wdl->PopClipRect();
+                    }
+                    if (close_hot) { ImGui::SetTooltip((char*)u8"关闭该画面"); }
+
+                    // ---- 按钮动作 ----
+                    if (close_clicked) {
+                        // 点按钮不经过普通 item，窗口不会自动置顶，这里手动聚焦
+                        ImGui::FocusWindow(cur);
+                        if (tile.id == get(logger.id)) {
+                            // 自己的画面：摄像头 → 关摄像头；屏幕共享 → 停共享
+                            if (tile.is_camera) { set(ui.send.share_camera, false); }
+                            else { set(ui.send.share_video, false); }
+                        }
+                        else {
+                            tile_close_ids.push_back(tile.id);
+                        }
+                    }
+
+                    ImGui::PopID();
                     ImGui::End();
-                    ImGui::PopStyleVar(1);
-                    ImGui::PopStyleColor();
+                    ImGui::PopStyleVar(2);
+                    ImGui::PopStyleColor(2);
                 }
-                ImDrawList* const stage_dl = ImGui::GetBackgroundDrawList();
+            }
 
-                // 工具栏已隐藏时，画面区顶部中间放一句灰色“恢复显示”，点一下就把工具栏叫回来
-                if (hide_toolbar && stage_dl) {
-                    const char* const bar_tip = (char*)u8"恢复显示";
-                    const ImVec2 tip_size = ImGui::CalcTextSize(bar_tip);
-                    const ImVec2 tip_pos(area_pos.x + (area_size.x - tip_size.x) * 0.5f, area_pos.y + 14.0f);
-                    const bool tip_hot = ImGui::IsMouseHoveringRect(
-                        ImVec2(tip_pos.x - 10.0f, tip_pos.y - 6.0f),
-                        ImVec2(tip_pos.x + tip_size.x + 10.0f, tip_pos.y + tip_size.y + 6.0f), false);
-                    if (tip_hot) { ImGui::SetHoveredID(ImGui::GetID("##restore_toolbar_tip")); }
-                    stage_dl->AddText(tip_pos, tip_hot ? IM_COL32(225, 230, 240, 255) : IM_COL32(150, 155, 168, 255), bar_tip);
-                    if (tip_hot && ImGui::IsMouseClicked(0)) { hide_toolbar = false; }
+            // 点了关闭的画面：取消勾选该成员（自己则关摄像头）
+            if (!tile_close_ids.empty()) {
+                std::lock_guard lk{ ui.room_user.mtx_chosen_users };
+                for (const auto& cid : tile_close_ids) {
+                    ui.room_user.chosen_users.erase(cid);
+                }
+                tile_close_ids.clear();
+            }
+
+            // ==================== 聊天窗口 ====================
+            if (show_chat) {
+                ImGui::SetNextWindowSize(ImVec2(380.0f, 520.0f), ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 20.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
+                fmSmallWindowNoCenterDock();
+                ImGui::Begin((char*)u8"聊天###chat", nullptr, ImGuiWindowFlags_NoCollapse);
+                fmPanelCloseButton(&show_chat);
+                const user::id_t target = get(ui.send.words_msg_target);
+
+                std::string target_label = (char*)u8"所有人";
+                if (target != user::public_target) {
+                    std::lock_guard lk(mtx_users);
+                    auto it = users.find(target);
+                    target_label = (it != users.end()) ? it->second.name : (char*)u8"未知成员";
+                }
+                ui::TextMuted("%s", (char*)u8"发送给");
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::BeginCombo("##chat_target", target_label.c_str())) {
+                    if (ImGui::Selectable((char*)u8"所有人", target == user::public_target)) {
+                        set(ui.send.words_msg_target, user::public_target);
+                    }
+                    {
+                        std::lock_guard lk(mtx_users);
+                        for (const auto& user : users) {
+                            if (user.first == get(logger.id)) { continue; }
+                            ImGui::PushU64Guard pushU64Guard(user.first);
+                            if (ImGui::Selectable(user.second.name.c_str(), user.first == target)) {
+                                set(ui.send.words_msg_target, user.first);
+                            }
+                        }
+                    }
+                    ImGui::EndCombo();
                 }
 
-                if (view_tiles.empty()) {
-                    const char* const hint = (char*)u8"暂无画面：打开摄像头，或在「成员」里勾选要观看的人";
-                    if (stage_dl) {
-                        const ImVec2 hint_size = ImGui::CalcTextSize(hint);
-                        stage_dl->AddText(
-                            ImVec2(area_pos.x + (area_size.x - hint_size.x) * 0.5f,
-                                area_pos.y + (area_size.y - hint_size.y) * 0.5f),
-                            IM_COL32(160, 165, 175, 255), hint);
+                ImGui::BeginChild("##chat_msgs", ImVec2(-FLT_MIN, -60.0f), true, ImGuiWindowFlags_HorizontalScrollbar);
+                ImGui::PushTextWrapPos(0.0f);
+                if (target == user::public_target) {
+                    std::lock_guard lk{ ui.send.total_words_msg.mtx };
+                    for (const auto& msg : ui.send.total_words_msg.buf) {
+                        ImGui::TextUnformatted(msg.c_str());
                     }
                 }
                 else {
-                    ar_store.resize(view_tiles.size());
-                    for (size_t idx = 0; idx < view_tiles.size(); ++idx) {
-                        const fmTile& tile = *view_tiles[idx];
-                        const float fallback_ar = tile.is_camera ? (4.0f / 3.0f) : (16.0f / 9.0f);
-                        const float ar = (tile.ow > 0.0f && tile.oh > 0.0f) ? (tile.ow / tile.oh) : fallback_ar;
-                        ar_store[idx] = ar;
-                        const uint64_t tile_key = static_cast<uint64_t>(tile.id) * 2u + (tile.is_camera ? 1u : 0u);
-
-                        // ---- 初始尺寸：三列均分（仅首次使用，之后由 docking 节点决定） ----
-                        const float cell_gap = 10.0f;
-                        const float cell_w = (area_size.x - cell_gap * 4.0f) / 3.0f;
-                        const float cell_h = (area_size.y - cell_gap * 4.0f) / 3.0f;
-
-                        const std::string label = tile.name
-                            + (tile.is_camera ? (char*)u8" 的摄像头" : (char*)u8" 的屏幕");
-                        const std::string title = label + "###" + std::to_string(tile_key);
-
-                        const int tile_col = static_cast<int>(idx % 3);
-                        const int tile_row = static_cast<int>(idx / 3);
-                        const ImVec2 tile_pos(area_pos.x + cell_gap + tile_col * (cell_w + cell_gap),
-                            area_pos.y + cell_gap + tile_row * (cell_h + cell_gap));
-                        // 窗口级停靠覆盖：禁止把画面窗叠挂到另一个已有画面窗/非空节点上（摄像头↔共享屏互不叠挂），
-                        // 但仍允许停靠到背景空白节点；侧边并排分栏不受影响。
-                        ImGuiWindowClass tile_wc{};
-                        tile_wc.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoDockingOverOther;
-                        ImGui::SetNextWindowClass(&tile_wc);
-                        ImGui::SetNextWindowDockID(meeting_dock, ImGuiCond_FirstUseEver);
-                        ImGui::SetNextWindowPos(tile_pos, ImGuiCond_FirstUseEver);
-                        ImGui::SetNextWindowSize(ImVec2(cell_w, cell_h), ImGuiCond_FirstUseEver);
-                        ImGui::SetNextWindowSizeConstraints(ImVec2(120.0f, 120.0f), ImVec2(FLT_MAX, FLT_MAX),
-                            fmAspectConstraint, const_cast<void*>(static_cast<const void*>(&ar)));
-
-                        // 深色无边框、无圆角、零内边距；无原生标题栏，标题自绘叠在画面上
-                        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.08f, 0.10f, 1.0f));
-                        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-                        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-                        ImGui::Begin(title.c_str(), nullptr,
-                            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
-                            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-                        ImGuiWindow* const cur = ImGui::GetCurrentWindow();
-                        ImDrawList* const wdl = ImGui::GetWindowDrawList();
-                        const ImVec2 wp = cur->Pos;
-                        const ImVec2 ws = cur->Size;
-
-                        // ---- 画面本体：直接用 drawlist 画在内容区（不产生 item，窗口尺寸不会被内容反推着抖） ----
-                        {
-                            const ImVec2 cpos = ImGui::GetCursorScreenPos();
-                            const ImVec2 csize = ImGui::GetContentRegionAvail();
-                            if (csize.x > 1.0f && csize.y > 1.0f) {
-                                const float img_ar = (tile.ow > 0.0f && tile.oh > 0.0f) ? (tile.ow / tile.oh) : ar;
-                                float dw = csize.x;
-                                float dh = dw / img_ar;
-                                if (dh > csize.y) {
-                                    dh = csize.y;
-                                    dw = dh * img_ar;
-                                }
-                                const ImVec2 p0(cpos.x + (csize.x - dw) * 0.5f, cpos.y + (csize.y - dh) * 0.5f);
-                                const ImVec2 p1(p0.x + dw, p0.y + dh);
-                                const ImVec2 uv0 = tile.is_camera ? ImVec2(0.0f, 1.0f) : ImVec2(0.0f, 0.0f);
-                                const ImVec2 uv1 = tile.is_camera ? ImVec2(1.0f, 0.0f) : ImVec2(1.0f, 1.0f);
-                                wdl->AddImage(tile.tex, p0, p1, uv0, uv1, IM_COL32_WHITE);
-                            }
-                        }
-
-                        // ---- 顶部自绘拖拽热区（标题条高度） ----
-                        const float drag_h = 26.0f;
-                        const ImVec2 title_lt(wp.x, wp.y);
-                        const ImVec2 title_rb(wp.x + ws.x, wp.y + drag_h);
-
-                        // ---- 关闭按钮（右上，先算命中，拖拽时避开它） ----
-                        ImGui::PushID(static_cast<int>(tile_key));
-                        const float chip_sz = 16.0f;
-                        const ImVec2 chip_close(wp.x + ws.x - 6.0f - chip_sz, wp.y + (drag_h - chip_sz) * 0.5f);
-                        const bool on_this_window = (GImGui->HoveredWindow == cur);
-                        const ImU32 icon_col = IM_COL32(235, 238, 245, 255);
-
-                        bool close_hot = false, close_clicked = false;
-                        {
-                            wdl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
-                            close_hot = on_this_window && ImGui::IsMouseHoveringRect(
-                                chip_close, ImVec2(chip_close.x + chip_sz, chip_close.y + chip_sz), false);
-                            if (close_hot) {
-                                ImGui::SetHoveredID(ImGui::GetID("##chip_close"));
-                                close_clicked = ImGui::IsMouseClicked(0);
-                            }
-                            wdl->PopClipRect();
-                        }
-
-                        // ---- 自绘拖拽：热区内按下（没点到关闭按钮）开始拖动 ----
-                        static boost::unordered::unordered_flat_map<uint64_t, std::pair<bool, ImVec2>> tile_drag;
-                        auto& dr = tile_drag[tile_key];
-                        const bool hover_title = ImGui::IsMouseHoveringRect(title_lt, title_rb, false);
-                        if (hover_title && !close_hot && ImGui::IsMouseClicked(0)) {
-                            dr.first = true;
-                            dr.second = ImVec2(ImGui::GetIO().MousePos.x - wp.x, ImGui::GetIO().MousePos.y - wp.y);
-                        }
-                        if (dr.first && ImGui::IsMouseDown(0)) {
-                            const ImVec2 np(ImGui::GetIO().MousePos.x - dr.second.x,
-                                ImGui::GetIO().MousePos.y - dr.second.y);
-                            ImGui::SetWindowPos(np);
-                        }
-                        if (!ImGui::IsMouseDown(0)) { dr.first = false; }
-
-                        // ---- 标题叠层：左上半透明底 + 白字，直接压在画面上 ----
-                        const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
-                        wdl->AddRectFilled(ImVec2(wp.x + 4.0f, wp.y + 4.0f),
-                            ImVec2(wp.x + 4.0f + ts.x + 12.0f, wp.y + 4.0f + ts.y + 8.0f),
-                            IM_COL32(0, 0, 0, 150), 0.0f);
-                        wdl->AddText(ImVec2(wp.x + 10.0f, wp.y + 8.0f), IM_COL32_WHITE, label.c_str());
-
-                        // ---- 关闭按钮视觉 ----
-                        {
-                            wdl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
-                            if (close_hot) {
-                                wdl->AddRectFilled(chip_close, ImVec2(chip_close.x + chip_sz, chip_close.y + chip_sz),
-                                    IM_COL32(255, 255, 255, 40), 0.0f);
-                            }
-                            wdl->AddLine(ImVec2(chip_close.x + 4.5f, chip_close.y + 4.5f),
-                                ImVec2(chip_close.x + chip_sz - 4.5f, chip_close.y + chip_sz - 4.5f), icon_col, 1.4f);
-                            wdl->AddLine(ImVec2(chip_close.x + chip_sz - 4.5f, chip_close.y + 4.5f),
-                                ImVec2(chip_close.x + 4.5f, chip_close.y + chip_sz - 4.5f), icon_col, 1.4f);
-                            wdl->PopClipRect();
-                        }
-                        if (close_hot) { ImGui::SetTooltip((char*)u8"关闭该画面"); }
-
-                        // ---- 按钮动作 ----
-                        if (close_clicked) {
-                            // 点按钮不经过普通 item，窗口不会自动置顶，这里手动聚焦
-                            ImGui::FocusWindow(cur);
-                            if (tile.id == get(logger.id)) {
-                                // 自己的画面：摄像头 → 关摄像头；屏幕共享 → 停共享
-                                if (tile.is_camera) { set(ui.send.share_camera, false); }
-                                else { set(ui.send.share_video, false); }
-                            }
-                            else {
-                                tile_close_ids.push_back(tile.id);
-                            }
-                        }
-
-                        ImGui::PopID();
-                        ImGui::End();
-                        ImGui::PopStyleVar(2);
-                        ImGui::PopStyleColor(2);
-                    }
-                }
-
-                // 点了关闭的画面：取消勾选该成员（自己则关摄像头）
-                if (!tile_close_ids.empty()) {
-                    std::lock_guard lk{ ui.room_user.mtx_chosen_users };
-                    for (const auto& cid : tile_close_ids) {
-                        ui.room_user.chosen_users.erase(cid);
-                    }
-                    tile_close_ids.clear();
-                }
-
-                // ==================== 聊天窗口 ====================
-                if (show_chat) {
-                    ImGui::SetNextWindowDockID(meeting_dock, ImGuiCond_FirstUseEver);
-                    ImGui::SetNextWindowSize(ImVec2(380.0f, 520.0f), ImGuiCond_FirstUseEver);
-                    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 20.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
-                    ImGui::Begin((char*)u8"聊天###chat", nullptr, ImGuiWindowFlags_NoCollapse);
-                    fmPanelCloseButton(&show_chat);
-                    const user::id_t target = get(ui.send.words_msg_target);
-
-                    std::string target_label = (char*)u8"所有人";
-                    if (target != user::public_target) {
-                        std::lock_guard lk(mtx_users);
-                        auto it = users.find(target);
-                        target_label = (it != users.end()) ? it->second.name : (char*)u8"未知成员";
-                    }
-                    ui::TextMuted("%s", (char*)u8"发送给");
-                    ImGui::SetNextItemWidth(-FLT_MIN);
-                    if (ImGui::BeginCombo("##chat_target", target_label.c_str())) {
-                        if (ImGui::Selectable((char*)u8"所有人", target == user::public_target)) {
-                            set(ui.send.words_msg_target, user::public_target);
-                        }
-                        {
-                            std::lock_guard lk(mtx_users);
-                            for (const auto& user : users) {
-                                if (user.first == get(logger.id)) { continue; }
-                                ImGui::PushU64Guard pushU64Guard(user.first);
-                                if (ImGui::Selectable(user.second.name.c_str(), user.first == target)) {
-                                    set(ui.send.words_msg_target, user.first);
-                                }
-                            }
-                        }
-                        ImGui::EndCombo();
-                    }
-
-                    ImGui::BeginChild("##chat_msgs", ImVec2(-FLT_MIN, -60.0f), true, ImGuiWindowFlags_HorizontalScrollbar);
-                    ImGui::PushTextWrapPos(0.0f);
-                    if (target == user::public_target) {
-                        std::lock_guard lk{ ui.send.total_words_msg.mtx };
-                        for (const auto& msg : ui.send.total_words_msg.buf) {
+                    std::lock_guard lk(mtx_users);
+                    auto it = users.find(target);
+                    if (it != users.end()) {
+                        for (const auto& msg : it->second.total_words_msg.buf) {
                             ImGui::TextUnformatted(msg.c_str());
                         }
                     }
-                    else {
-                        std::lock_guard lk(mtx_users);
-                        auto it = users.find(target);
-                        if (it != users.end()) {
-                            for (const auto& msg : it->second.total_words_msg.buf) {
-                                ImGui::TextUnformatted(msg.c_str());
-                            }
-                        }
-                    }
-                    ImGui::PopTextWrapPos();
-                    ImGui::SetScrollHereY(1.0f);
-                    ImGui::EndChild();
+                }
+                ImGui::PopTextWrapPos();
+                ImGui::SetScrollHereY(1.0f);
+                ImGui::EndChild();
 
-                    if (focus_chat) { ImGui::SetKeyboardFocusHere(); focus_chat = false; }
-                    ImGui::SetNextItemWidth(-80.0f);
-                    const bool enter_send = ImGui::InputText("##chat_input", mid.words_msg_buf,
-                        sizeof(mid.words_msg_buf), ImGuiInputTextFlags_EnterReturnsTrue);
-                    ImGui::SameLine();
-                    const bool click_send = ui::PrimaryButton((char*)u8"发送", ImVec2(70.0f, 0.0f));
-                    if ((enter_send || click_send) && mid.words_msg_buf[0] != '\0') {
-                        {
-                            std::lock_guard lk(ui.send.words_msg.mtx);
-                            memcpy(ui.send.words_msg.buf, mid.words_msg_buf, sizeof(mid.words_msg_buf));
-                        }
-                        mid.words_msg_buf[0] = '\0';
-                        focus_chat = true;   // 发完立刻把光标放回输入框
+                if (focus_chat) { ImGui::SetKeyboardFocusHere(); focus_chat = false; }
+                ImGui::SetNextItemWidth(-80.0f);
+                const bool enter_send = ImGui::InputText("##chat_input", mid.words_msg_buf,
+                    sizeof(mid.words_msg_buf), ImGuiInputTextFlags_EnterReturnsTrue);
+                ImGui::SameLine();
+                const bool click_send = ui::PrimaryButton((char*)u8"发送", ImVec2(70.0f, 0.0f));
+                if ((enter_send || click_send) && mid.words_msg_buf[0] != '\0') {
+                    {
+                        std::lock_guard lk(ui.send.words_msg.mtx);
+                        memcpy(ui.send.words_msg.buf, mid.words_msg_buf, sizeof(mid.words_msg_buf));
                     }
-                    ImGui::End();
+                    mid.words_msg_buf[0] = '\0';
+                    focus_chat = true;   // 发完立刻把光标放回输入框
+                }
+                ImGui::End();
+            }
+
+            // ==================== 成员窗口 ====================
+            if (show_members) {
+                ImGui::SetNextWindowSize(ImVec2(560.0f, 440.0f), ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 20.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
+                fmSmallWindowNoCenterDock();
+                ImGui::Begin((char*)u8"成员###members", nullptr, ImGuiWindowFlags_NoCollapse);
+                fmPanelCloseButton(&show_members);
+
+                struct memberRow {
+                    user::id_t id{};
+                    std::string name{};
+                    bool is_host{};
+                    bool share_video{};
+                    bool share_audio{};
+                    bool playing{};
+                    bool chosen{};
+                    bool want_chosen{};
+                };
+                std::vector<memberRow> rows;
+                {
+                    std::lock_guard lk0{ ui.room_user.mtx_chosen_users };
+                    std::lock_guard lk1{ mtx_users };
+                    for (const auto& user : users) {
+                        rows.push_back(memberRow{
+                            user.first, user.second.name,
+                            get(user.second.is_host),
+                            get(user.second.share_video),
+                            get(user.second.share_audio),
+                            get(user.second.audio_playing),
+                            ui.room_user.chosen_users.count(user.first) != 0,
+                            ui.room_user.chosen_users.count(user.first) != 0,
+                            });
+                    }
                 }
 
-                // ==================== 成员窗口 ====================
-                if (show_members) {
-                    ImGui::SetNextWindowDockID(meeting_dock, ImGuiCond_FirstUseEver);
-                    ImGui::SetNextWindowSize(ImVec2(560.0f, 440.0f), ImGuiCond_FirstUseEver);
-                    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 20.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
-                    ImGui::Begin((char*)u8"成员###members", nullptr, ImGuiWindowFlags_NoCollapse);
-                    fmPanelCloseButton(&show_members);
-
-                    struct memberRow {
-                        user::id_t id{};
-                        std::string name{};
-                        bool is_host{};
-                        bool share_video{};
-                        bool share_audio{};
-                        bool playing{};
-                        bool chosen{};
-                        bool want_chosen{};
-                    };
-                    std::vector<memberRow> rows;
-                    {
-                        std::lock_guard lk0{ ui.room_user.mtx_chosen_users };
-                        std::lock_guard lk1{ mtx_users };
-                        for (const auto& user : users) {
-                            rows.push_back(memberRow{
-                                user.first, user.second.name,
-                                get(user.second.is_host),
-                                get(user.second.share_video),
-                                get(user.second.share_audio),
-                                get(user.second.audio_playing),
-                                ui.room_user.chosen_users.count(user.first) != 0,
-                                ui.room_user.chosen_users.count(user.first) != 0,
-                                });
-                        }
+                ui::TextMuted("%s", (char*)u8"勾选“观看”即订阅该成员的画面");
+                ImGui::Spacing();
+                const int col_count = am_host ? 6 : 4;
+                if (ImGui::BeginTable("##members_tbl", col_count,
+                    ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+                    ImGui::TableSetupColumn((char*)u8"观看");
+                    ImGui::TableSetupColumn((char*)u8"成员");
+                    ImGui::TableSetupColumn((char*)u8"视频");
+                    ImGui::TableSetupColumn((char*)u8"声音");
+                    if (am_host) {
+                        ImGui::TableSetupColumn((char*)u8"移出");
+                        ImGui::TableSetupColumn((char*)u8"移交");
                     }
+                    ImGui::TableHeadersRow();
 
-                    ui::TextMuted("%s", (char*)u8"勾选“观看”即订阅该成员的画面");
-                    ImGui::Spacing();
-                    const int col_count = am_host ? 6 : 4;
-                    if (ImGui::BeginTable("##members_tbl", col_count,
-                        ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
-                        ImGui::TableSetupColumn((char*)u8"观看");
-                        ImGui::TableSetupColumn((char*)u8"成员");
-                        ImGui::TableSetupColumn((char*)u8"视频");
-                        ImGui::TableSetupColumn((char*)u8"声音");
-                        if (am_host) {
-                            ImGui::TableSetupColumn((char*)u8"移出");
-                            ImGui::TableSetupColumn((char*)u8"移交");
-                        }
-                        ImGui::TableHeadersRow();
-
-                        for (auto& row : rows) {
-                            ImGui::PushU64Guard pushU64Guard(row.id);
-                            ImGui::TableNextRow();
-                            ImGui::TableNextColumn();
-                            ImGui::Checkbox("##watch", &row.want_chosen);
-                            ImGui::TableNextColumn();
-                            const std::string label = row.name + (row.is_host ? (char*)u8"（主持人）" : "");
-                            ImGui::TextUnformatted(label.c_str());
-                            ImGui::TableNextColumn();
-                            ImGui::TextUnformatted(row.share_video ? (char*)u8"共享中" : (char*)u8"—");
-                            ImGui::TableNextColumn();
-                            if (row.share_audio) {
-                                ImGui::TextUnformatted(row.playing ? (char*)u8"发声" : (char*)u8"静音");
-                            }
-                            else {
-                                ImGui::TextUnformatted((char*)u8"—");
-                            }
-                            if (am_host) {
-                                ImGui::TableNextColumn();
-                                if (row.is_host) { ImGui::TextUnformatted((char*)u8"—"); }
-                                else if (ImGui::SmallButton((char*)u8"移出")) {
-                                    set(ui.room_user.host.wanna_kick_off, row.id);
-                                }
-                                ImGui::TableNextColumn();
-                                if (ImGui::SmallButton((char*)u8"移交")) {
-                                    set(ui.room_user.host.transfer_host, row.id);
-                                }
-                            }
-                        }
-                        ImGui::EndTable();
-                    }
-
-                    // 应用“观看”勾选的变化
-                    for (const auto& row : rows) {
-                        if (row.want_chosen == row.chosen) { continue; }
-                        std::lock_guard lk{ ui.room_user.mtx_chosen_users };
-                        if (row.want_chosen) {
-                            ui.room_user.chosen_users.emplace(row.id, std::make_shared<RecvDataEx>(row.id));
+                    for (auto& row : rows) {
+                        ImGui::PushU64Guard pushU64Guard(row.id);
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn();
+                        ImGui::Checkbox("##watch", &row.want_chosen);
+                        ImGui::TableNextColumn();
+                        const std::string label = row.name + (row.is_host ? (char*)u8"（主持人）" : "");
+                        ImGui::TextUnformatted(label.c_str());
+                        ImGui::TableNextColumn();
+                        ImGui::TextUnformatted(row.share_video ? (char*)u8"共享中" : (char*)u8"—");
+                        ImGui::TableNextColumn();
+                        if (row.share_audio) {
+                            ImGui::TextUnformatted(row.playing ? (char*)u8"发声" : (char*)u8"静音");
                         }
                         else {
-                            ui.room_user.chosen_users.erase(row.id);
+                            ImGui::TextUnformatted((char*)u8"—");
+                        }
+                        if (am_host) {
+                            ImGui::TableNextColumn();
+                            if (row.is_host) { ImGui::TextUnformatted((char*)u8"—"); }
+                            else if (ImGui::SmallButton((char*)u8"移出")) {
+                                set(ui.room_user.host.wanna_kick_off, row.id);
+                            }
+                            ImGui::TableNextColumn();
+                            if (ImGui::SmallButton((char*)u8"移交")) {
+                                set(ui.room_user.host.transfer_host, row.id);
+                            }
                         }
                     }
-                    ImGui::End();
+                    ImGui::EndTable();
                 }
 
-                // ==================== 设置窗口====================
-                if (show_settings) {
-                    ImGui::SetNextWindowDockID(meeting_dock, ImGuiCond_FirstUseEver);
-                    ImGui::SetNextWindowSize(ImVec2(720.0f, 520.0f), ImGuiCond_FirstUseEver);
-                    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 740.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
-                    ImGui::Begin((char*)u8"设置###settings", nullptr, ImGuiWindowFlags_NoCollapse);
-                    fmPanelCloseButton(&show_settings);
+                // 应用“观看”勾选的变化
+                for (const auto& row : rows) {
+                    if (row.want_chosen == row.chosen) { continue; }
+                    std::lock_guard lk{ ui.room_user.mtx_chosen_users };
+                    if (row.want_chosen) {
+                        ui.room_user.chosen_users.emplace(row.id, std::make_shared<RecvDataEx>(row.id));
+                    }
+                    else {
+                        ui.room_user.chosen_users.erase(row.id);
+                    }
+                }
+                ImGui::End();
+            }
 
-                    if (ImGui::BeginTabBar("##settings_tab")) {
+            // ==================== 设置窗口====================
+            if (show_settings) {
+                ImGui::SetNextWindowSize(ImVec2(720.0f, 520.0f), ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - 740.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
+                fmSmallWindowNoCenterDock();
+                ImGui::Begin((char*)u8"设置###settings", nullptr, ImGuiWindowFlags_NoCollapse);
+                fmPanelCloseButton(&show_settings);
+
+                if (ImGui::BeginTabBar("##settings_tab")) {
 
                     if (ImGui::BeginTabItem((char*)u8"消息")) {
                         ImGui::PushIdGuard pushIdGuard(__LINE__);
@@ -1161,135 +1158,135 @@ inline ClientApp::Page ClientApp::Show() {
                         ImGui::EndTabItem();
                     }
                     ImGui::EndTabBar();
-                    }
-                    ImGui::End();
+                }
+                ImGui::End();
+            }
+
+            // ==================== 权限窗口（仅主持人） ====================
+            if (show_host && am_host) {
+                ImGui::SetNextWindowSize(ImVec2(420.0f, 380.0f), ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 20.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
+                fmSmallWindowNoCenterDock();
+                ImGui::Begin((char*)u8"权限###host", nullptr, ImGuiWindowFlags_NoCollapse);
+                fmPanelCloseButton(&show_host);
+                ui::TextMuted("%s", (char*)u8"主持人专用：全员静音、房间密码与插件许可");
+                ImGui::Spacing();
+
+                bool mute_all_once = get(ui.room_user.host.mute_all_once);
+                if (mute_all_once) { set(ui.room_user.host.mute_all_once, false); }
+                if (ui::OutlineButton((char*)u8"全体静音一次", ImVec2(-FLT_MIN, 36))) {
+                    set(ui.room_user.host.mute_all_once, true);
+                }
+                COMP_ATOMIC(ImGui::Checkbox, (char*)u8"保持全员静音", ui.room_user.host.mute_all_keep);
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+                ui::TextMuted("%s", (char*)u8"房间密码");
+                ui::TextMuted("%s%u", (char*)u8"当前：", (unsigned)get(ui.room_user.host.room_passwd));
+                ImGui::SetNextItemWidth(-100.0f);
+                ImGui::InputScalar("##set_room_passwd", ImGuiDataType_U32, &mid.room_passwd);
+                ImGui::SameLine();
+                if (ui::PrimaryButton((char*)u8"修改", ImVec2(72.0f, 0.0f))) {
+                    set(ui.room_user.host.set_room_passwd, mid.room_passwd);
+                    set(ui.room_user.host.room_passwd, mid.room_passwd);
                 }
 
-                // ==================== 权限窗口（仅主持人） ====================
-                if (show_host && am_host) {
-                    ImGui::SetNextWindowDockID(meeting_dock, ImGuiCond_FirstUseEver);
-                    ImGui::SetNextWindowSize(ImVec2(420.0f, 380.0f), ImGuiCond_FirstUseEver);
-                    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 20.0f, vp->WorkPos.y + toolbar_h + 16.0f), ImGuiCond_FirstUseEver);
-                    ImGui::Begin((char*)u8"权限###host", nullptr, ImGuiWindowFlags_NoCollapse);
-                    fmPanelCloseButton(&show_host);
-                    ui::TextMuted("%s", (char*)u8"主持人专用：全员静音、房间密码与插件许可");
-                    ImGui::Spacing();
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+                ui::TextMuted("%s", (char*)u8"插件许可");
+                COMP_ATOMIC(ImGui::Checkbox, (char*)u8"语音识别", ui.room_user.host.allow_asr);
+                COMP_ATOMIC(ImGui::Checkbox, (char*)u8"实时翻译", ui.room_user.host.allow_translator);
+                COMP_ATOMIC(ImGui::Checkbox, (char*)u8"会议总结", ui.room_user.host.allow_summary);
+                ImGui::End();
+            }
 
-                    bool mute_all_once = get(ui.room_user.host.mute_all_once);
-                    if (mute_all_once) { set(ui.room_user.host.mute_all_once, false); }
-                    if (ui::OutlineButton((char*)u8"全体静音一次", ImVec2(-FLT_MIN, 36))) {
-                        set(ui.room_user.host.mute_all_once, true);
-                    }
-                    COMP_ATOMIC(ImGui::Checkbox, (char*)u8"保持全员静音", ui.room_user.host.mute_all_keep);
-
-                    ImGui::Spacing();
-                    ImGui::Separator();
-                    ImGui::Spacing();
-                    ui::TextMuted("%s", (char*)u8"房间密码");
-                    ui::TextMuted("%s%u", (char*)u8"当前：", (unsigned)get(ui.room_user.host.room_passwd));
-                    ImGui::SetNextItemWidth(-100.0f);
-                    ImGui::InputScalar("##set_room_passwd", ImGuiDataType_U32, &mid.room_passwd);
-                    ImGui::SameLine();
-                    if (ui::PrimaryButton((char*)u8"修改", ImVec2(72.0f, 0.0f))) {
-                        set(ui.room_user.host.set_room_passwd, mid.room_passwd);
-                        set(ui.room_user.host.room_passwd, mid.room_passwd);
-                    }
-
-                    ImGui::Spacing();
-                    ImGui::Separator();
-                    ImGui::Spacing();
-                    ui::TextMuted("%s", (char*)u8"插件许可");
-                    COMP_ATOMIC(ImGui::Checkbox, (char*)u8"语音识别", ui.room_user.host.allow_asr);
-                    COMP_ATOMIC(ImGui::Checkbox, (char*)u8"实时翻译", ui.room_user.host.allow_translator);
-                    COMP_ATOMIC(ImGui::Checkbox, (char*)u8"会议总结", ui.room_user.host.allow_summary);
-                    ImGui::End();
-                }
-
-                // ==================== 渲染 ====================
-                ImGui::Render();
-                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            // ==================== 渲染 ====================
+            ImGui::Render();
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 #if USE_IMGUI_VIEWPORT
-                {
-                    GLFWwindow* backup = glfwGetCurrentContext();
-                    ImGui::UpdatePlatformWindows();
-                    ImGui::RenderPlatformWindowsDefault();
-                    glfwMakeContextCurrent(backup);   // 恢复主上下文
-                }
+            {
+                GLFWwindow* backup = glfwGetCurrentContext();
+                ImGui::UpdatePlatformWindows();
+                ImGui::RenderPlatformWindowsDefault();
+                glfwMakeContextCurrent(backup);   // 恢复主上下文
+            }
 #endif// USE_IMGUI_VIEWPORT
 
-                d_time += 1 / (boost::float64_t)ImGui::GetIO().Framerate;
+            d_time += 1 / (boost::float64_t)ImGui::GetIO().Framerate;
 #endif
 
-			std::this_thread::sleep_for(std::chrono::milliseconds(SLEEP_TIME));
+            std::this_thread::sleep_for(std::chrono::milliseconds(SLEEP_TIME));
 
-		};
-		any_usage = &renderDealing;
-		using renderFuncType = decltype(renderDealing);
-		glfwSetWindowUserPointer(window->m_get, this);
-		glfwSetWindowPosCallback(window->m_get, [](GLFWwindow* window, int xpos, int ypos) {
-			auto user = static_cast<ClientApp*>(glfwGetWindowUserPointer(window));
-			user->window->updatePos({ xpos, ypos });
-			auto renderDealing = *static_cast<renderFuncType*>(user->any_usage);
-			renderDealing();
-			});
-		glfwSetFramebufferSizeCallback(window->m_get, [](GLFWwindow* window, int width, int height) {
-			auto user = static_cast<ClientApp*>(glfwGetWindowUserPointer(window));
-			glViewport(0, 0, width, height);
-			user->window->setViewport({ 0,0,width, height });
-			auto renderDealing = *static_cast<renderFuncType*>(user->any_usage);
-			renderDealing();
-			});
+            };
+        any_usage = &renderDealing;
+        using renderFuncType = decltype(renderDealing);
+        glfwSetWindowUserPointer(window->m_get, this);
+        glfwSetWindowPosCallback(window->m_get, [](GLFWwindow* window, int xpos, int ypos) {
+            auto user = static_cast<ClientApp*>(glfwGetWindowUserPointer(window));
+            user->window->updatePos({ xpos, ypos });
+            auto renderDealing = *static_cast<renderFuncType*>(user->any_usage);
+            renderDealing();
+            });
+        glfwSetFramebufferSizeCallback(window->m_get, [](GLFWwindow* window, int width, int height) {
+            auto user = static_cast<ClientApp*>(glfwGetWindowUserPointer(window));
+            glViewport(0, 0, width, height);
+            user->window->setViewport({ 0,0,width, height });
+            auto renderDealing = *static_cast<renderFuncType*>(user->any_usage);
+            renderDealing();
+            });
 
-		while (!p_show.ended() && !clientClosed()) {
-			if (window->shouldClose()) [[unlikely]] {
-				p_show.setEnd(true, ShowPara::End::Default);
-				set(close_signal, true);
-				windowClosed = true;
-			}
-			glfwPollEvents();
-			renderDealing();
-		}
+        while (!p_show.ended() && !clientClosed()) {
+            if (window->shouldClose()) [[unlikely]] {
+                p_show.setEnd(true, ShowPara::End::Default);
+                set(close_signal, true);
+                windowClosed = true;
+            }
+            glfwPollEvents();
+            renderDealing();
+        }
 
-		// 原版顺序：先收掉 summary 线程（最多等 3 秒），再断开两条连接
-		summaryDownload();
+        // 原版顺序：先收掉 summary 线程（最多等 3 秒），再断开两条连接
+        summaryDownload();
 
-		self_closed = true;   // 会议页退出（主动离开 / 被踢 / 掉线）收尾断连，回登录页不报“连接已断开”
-		client.Close();
-		client_audio.Close();
+        self_closed = true;   // 会议页退出（主动离开 / 被踢 / 掉线）收尾断连，回登录页不报“连接已断开”
+        client.Close();
+        client_audio.Close();
 
-	}
+    }
 
-	// 结束会议：确保摄像头设备被真正释放（指示灯熄灭）
-	{
-		std::lock_guard camLock(mtx_camera);
-		m_cameraCapture.Close();
-	}
+    // 结束会议：确保摄像头设备被真正释放（指示灯熄灭）
+    {
+        std::lock_guard camLock(mtx_camera);
+        m_cameraCapture.Close();
+    }
 
-	println("asr downloading");
-	asrDownload();
-	println("asr downloaded");
+    println("asr downloading");
+    asrDownload();
+    println("asr downloaded");
 
-	println("translate downloading");
-	translatorDownload();
-	println("translate downloaded");
+    println("translate downloading");
+    translatorDownload();
+    println("translate downloaded");
 
-	println("show ended");
-	if (windowClosed) {
-		return Page::Tmp;
-	}
+    println("show ended");
+    if (windowClosed) {
+        return Page::Tmp;
+    }
 
-	switch (p_show.showEnd()) {
-	case ShowPara::End::clientClosed:
-		return makeTmp("clientClosed", "your tcp socket closed in the middle.", Page::connectToServer);
-		break;
-	case ShowPara::End::kickOff:
-		return makeTmp("kickOff", "you are kicked off by the room host.", Page::connectToServer);
-		break;
-	case ShowPara::End::Return:
-		return Page::connectToServer;
-		break;
-	default:
-		assert(false);
-	}
-	return Page::Tmp;
+    switch (p_show.showEnd()) {
+    case ShowPara::End::clientClosed:
+        return makeTmp("clientClosed", "your tcp socket closed in the middle.", Page::connectToServer);
+        break;
+    case ShowPara::End::kickOff:
+        return makeTmp("kickOff", "you are kicked off by the room host.", Page::connectToServer);
+        break;
+    case ShowPara::End::Return:
+        return Page::connectToServer;
+        break;
+    default:
+        assert(false);
+    }
+    return Page::Tmp;
 }
